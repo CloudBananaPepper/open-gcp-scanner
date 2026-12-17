@@ -1,6 +1,6 @@
 # Open GCP Scanner
 
-A read-only CLI using the official Google Cloud Compute SDK for Python. It currently finds unattached persistent disks and unused reserved external addresses. It does not change resources or estimate savings; verify each resource and its actual billing before acting.
+A read-only scanner using the official Google Cloud Compute SDK for Python. It finds unattached persistent disks, unused reserved external addresses, and disk snapshots whose source disks no longer exist. It does not change resources or estimate savings; verify each resource and its actual billing before acting.
 
 ## Install
 
@@ -19,6 +19,16 @@ export GOOGLE_CLOUD_PROJECT="my-project-id"
 open-gcp-scanner scan
 open-gcp-scanner scan --output json > findings.json
 ```
+
+## API, scheduled scans, and finding history
+
+Run the local API service. It scans every `SCAN_INTERVAL_HOURS` (default 6), stores scan and finding history in SQLite, and keeps finding status updates across later scans.
+
+```bash
+open-gcp-scanner serve --host 127.0.0.1 --port 8000
+```
+
+Endpoints: `GET /health`, `GET /status`, `POST /scan`, `GET /findings` (optional `status` and `resource_type` filters), `PUT /findings/{finding_key}/status` with `{"status":"fixed"}` (also `open`, `dismissed`, `in_progress`), `GET /summary`, and `GET /scans`. Set `SCANNER_DATABASE` to change the database path. Keep the service on localhost unless it is protected by an authenticated reverse proxy.
 
 Only list operations run. A disk or address may be intentionally retained, and charges vary by resource type and location. Findings are review prompts, not deletion instructions. No service-account key file is needed or accepted by the scanner itself.
 

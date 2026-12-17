@@ -45,7 +45,24 @@ def find_unused_external_addresses(pages: Iterable[Any]) -> list[dict[str, Any]]
     return findings
 
 
-def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None) -> list[dict[str, Any]]:
+def find_orphaned_snapshots(snapshots: Iterable[Any], disks: Iterable[Any]) -> list[dict[str, Any]]:
+    disk_ids = {str(getattr(disk, "self_link", "")).casefold() for _, disk in _scoped_resources(disks, "disks")}
+    findings = []
+    for snapshot in snapshots:
+        source = getattr(snapshot, "source_disk", None)
+        if not source or str(source).casefold() in disk_ids:
+            continue
+        name = getattr(snapshot, "name", None) or "unknown"
+        resource_id = getattr(snapshot, "self_link", None) or name
+        locations = getattr(snapshot, "storage_locations", None) or []
+        findings.append({"finding_key": f"gcp:snapshot:{resource_id}", "provider": "gcp", "resource_id": resource_id,
+            "resource_name": name, "resource_type": "DiskSnapshot", "reason": "Snapshot source disk no longer exists.",
+            "location": locations[0] if locations else None, "estimated_monthly_savings": None,
+            "evidence": {"source_disk": source}})
+    return findings
+
+
+def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None, snapshot_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -54,8 +71,12 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         from google.cloud import compute_v1
         disk_client = disk_client or compute_v1.DisksClient()
         address_client = address_client or compute_v1.AddressesClient()
-    findings = find_unattached_disks(disk_client.aggregated_list(project=project_id))
+        snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
+    disk_pages = list(disk_client.aggregated_list(project=project_id))
+    findings = find_unattached_disks(disk_pages)
     findings.extend(find_unused_external_addresses(address_client.aggregated_list(project=project_id)))
+    if snapshot_client is not None:
+        findings.extend(find_orphaned_snapshots(snapshot_client.list(project=project_id), disk_pages))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at

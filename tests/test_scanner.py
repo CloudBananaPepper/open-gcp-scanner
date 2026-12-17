@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 import pytest
-from open_gcp_scanner.scanner import find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -24,6 +24,15 @@ def test_find_unused_external_addresses_only():
         SimpleNamespace(name="in-use", status="IN_USE", address_type="EXTERNAL", users=["vm/1"]),
     ])])
     assert [item["resource_name"] for item in findings] == ["free"]
+
+
+def test_find_orphaned_snapshots_only():
+    findings = find_orphaned_snapshots(
+        [SimpleNamespace(name="old", self_link="snapshot/old", source_disk="disk/deleted", storage_locations=[]),
+         SimpleNamespace(name="current", self_link="snapshot/current", source_disk="disk/active")],
+        [page(disks=[SimpleNamespace(self_link="disk/active")])],
+    )
+    assert [item["resource_name"] for item in findings] == ["old"]
 
 
 def test_run_scan_uses_project_scoped_readers():
