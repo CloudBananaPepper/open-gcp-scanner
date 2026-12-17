@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-gcp-scanner"
+version = "0.1.0"
+description = "Read-only Google Cloud resource waste checks using official SDKs."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["google-cloud-compute>=1.18.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+open-gcp-scanner = "open_gcp_scanner.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["open_gcp_scanner*"]

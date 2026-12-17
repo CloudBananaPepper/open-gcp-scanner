@@ -1,0 +1,39 @@
+from types import SimpleNamespace
+import pytest
+from open_gcp_scanner.scanner import find_unattached_disks, find_unused_external_addresses, run_scan
+
+
+def page(**resources):
+    return SimpleNamespace(items={"zones/us-central1-a": SimpleNamespace(**resources)})
+
+
+def test_find_unattached_disks_only():
+    findings = find_unattached_disks([
+        page(disks=[SimpleNamespace(name="idle", self_link="disk/idle", users=[], type="pd-standard")]),
+        page(disks=[SimpleNamespace(name="used", self_link="disk/used", users=["vm/1"], type="pd-ssd")]),
+    ])
+    assert len(findings) == 1
+    assert findings[0]["resource_name"] == "idle"
+    assert findings[0]["estimated_monthly_savings"] is None
+
+
+def test_find_unused_external_addresses_only():
+    findings = find_unused_external_addresses([page(addresses=[
+        SimpleNamespace(name="free", self_link="address/free", status="RESERVED", address_type="EXTERNAL", users=[], address="203.0.113.10"),
+        SimpleNamespace(name="internal", status="RESERVED", address_type="INTERNAL", users=[]),
+        SimpleNamespace(name="in-use", status="IN_USE", address_type="EXTERNAL", users=["vm/1"]),
+    ])])
+    assert [item["resource_name"] for item in findings] == ["free"]
+
+
+def test_run_scan_uses_project_scoped_readers():
+    disks = SimpleNamespace(aggregated_list=lambda project: [page(disks=[SimpleNamespace(name="idle", self_link="disk/idle", users=[], type="pd-balanced")])])
+    addresses = SimpleNamespace(aggregated_list=lambda project: [])
+    findings = run_scan("test-project", disk_client=disks, address_client=addresses)
+    assert findings[0]["scope"] == {"project_id": "test-project"}
+    assert findings[0]["scanned_at"]
+
+
+def test_run_scan_requires_project():
+    with pytest.raises(ValueError, match="GOOGLE_CLOUD_PROJECT"):
+        run_scan("")

@@ -1,0 +1,63 @@
+"""Read-only Google Cloud resource inventory checks."""
+from __future__ import annotations
+import os
+from datetime import datetime, timezone
+from typing import Any, Iterable
+
+
+def _scoped_resources(pages: Iterable[Any], attribute: str):
+    for page in pages:
+        for scope, scoped_list in (getattr(page, "items", {}) or {}).items():
+            for resource in getattr(scoped_list, attribute, None) or []:
+                yield scope, resource
+
+
+def find_unattached_disks(pages: Iterable[Any]) -> list[dict[str, Any]]:
+    findings = []
+    for scope, disk in _scoped_resources(pages, "disks"):
+        if getattr(disk, "users", None):
+            continue
+        name = getattr(disk, "name", None) or "unknown"
+        resource_id = getattr(disk, "self_link", None) or name
+        findings.append({"finding_key": f"gcp:persistent-disk:{resource_id}", "provider": "gcp",
+            "resource_id": resource_id, "resource_name": name, "resource_type": "PersistentDisk",
+            "reason": "Persistent disk has no VM users.",
+            "location": scope.removeprefix("zones/").removeprefix("regions/"),
+            "estimated_monthly_savings": None,
+            "evidence": {"disk_type": getattr(disk, "type", None), "users": []}})
+    return findings
+
+
+def find_unused_external_addresses(pages: Iterable[Any]) -> list[dict[str, Any]]:
+    findings = []
+    for scope, address in _scoped_resources(pages, "addresses"):
+        status = str(getattr(address, "status", "")).upper()
+        address_type = str(getattr(address, "address_type", "")).upper()
+        if status != "RESERVED" or address_type != "EXTERNAL" or getattr(address, "users", None):
+            continue
+        name = getattr(address, "name", None) or "unknown"
+        resource_id = getattr(address, "self_link", None) or name
+        findings.append({"finding_key": f"gcp:external-address:{resource_id}", "provider": "gcp",
+            "resource_id": resource_id, "resource_name": name, "resource_type": "ExternalAddress",
+            "reason": "Reserved external address has no users.",
+            "location": scope.removeprefix("regions/"), "estimated_monthly_savings": None,
+            "evidence": {"address": getattr(address, "address", None), "status": status}})
+    return findings
+
+
+def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None) -> list[dict[str, Any]]:
+    """Run read-only checks for one Google Cloud project."""
+    project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
+    if not project_id:
+        raise ValueError("Set GOOGLE_CLOUD_PROJECT or pass --project.")
+    if disk_client is None or address_client is None:
+        from google.cloud import compute_v1
+        disk_client = disk_client or compute_v1.DisksClient()
+        address_client = address_client or compute_v1.AddressesClient()
+    findings = find_unattached_disks(disk_client.aggregated_list(project=project_id))
+    findings.extend(find_unused_external_addresses(address_client.aggregated_list(project=project_id)))
+    scanned_at = datetime.now(timezone.utc).isoformat()
+    for finding in findings:
+        finding["scanned_at"] = scanned_at
+        finding["scope"] = {"project_id": project_id}
+    return findings
