@@ -1,6 +1,6 @@
 # Open GCP Scanner
 
-A read-only scanner using the official Google Cloud Compute and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle and rightsized VMs, disks, addresses, images, reservations, Cloud SQL instances, and Cloud Run services. It shows normalized monthly savings when Google provides a cost projection. The scanner does not change resources; verify each finding before acting.
+A read-only scanner using the official Google Cloud Compute, Storage, and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle and rightsized VMs, managed instance groups, disks, addresses, images, reservations, Cloud SQL instances, Cloud Run services, GKE clusters, and Cloud Storage soft-delete costs. It shows normalized monthly savings when Google provides a cost projection. The scanner does not change resources; verify each finding before acting.
 
 ## Install
 
@@ -12,7 +12,7 @@ pip install -e '.[dev]'
 
 ## Authenticate and scan
 
-Uses Google Application Default Credentials. For local development run `gcloud auth application-default login`; in production use an attached service account or Workload Identity Federation. Set `GOOGLE_CLOUD_PROJECT` or pass the project explicitly. Enable the Recommender API and grant Compute read access plus permission to list the relevant Compute Engine, Cloud SQL, and Cloud Run recommendations (commonly through Recommender Viewer and the product-specific viewer roles).
+Uses Google Application Default Credentials. For local development run `gcloud auth application-default login`; in production use an attached service account or Workload Identity Federation. Set `GOOGLE_CLOUD_PROJECT` or pass the project explicitly. Enable the Recommender API and grant Compute and Storage read access plus permission to list the relevant Compute Engine, Cloud SQL, Cloud Run, GKE, and Cloud Storage recommendations (commonly through Recommender Viewer and the product-specific viewer roles).
 
 ```bash
 export GOOGLE_CLOUD_PROJECT="my-project-id"
