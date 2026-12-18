@@ -12,7 +12,7 @@ pip install -e '.[dev]'
 
 ## Authenticate and scan
 
-Uses Google Application Default Credentials. For local development run `gcloud auth application-default login`; in production use an attached service account or Workload Identity Federation. Set `GOOGLE_CLOUD_PROJECT` or pass the project explicitly. Grant Compute read access and permission to list the relevant Compute Engine and Cloud SQL recommendations (commonly through Recommender Viewer and Cloud SQL Viewer).
+Uses Google Application Default Credentials. For local development run `gcloud auth application-default login`; in production use an attached service account or Workload Identity Federation. Set `GOOGLE_CLOUD_PROJECT` or pass the project explicitly. Enable the Recommender API and grant Compute read access plus permission to list the relevant Compute Engine, Cloud SQL, and Cloud Run recommendations (commonly through Recommender Viewer and the product-specific viewer roles).
 
 ```bash
 export GOOGLE_CLOUD_PROJECT="my-project-id"
