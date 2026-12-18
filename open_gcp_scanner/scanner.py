@@ -172,3 +172,15 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         finding["scanned_at"] = scanned_at
         finding["scope"] = {"project_id": project_id}
     return findings
+
+
+def run_scans(project_ids: str | None = None) -> list[dict[str, Any]]:
+    """Run read-only scans for comma-separated Google Cloud projects."""
+    raw = project_ids or os.getenv("GOOGLE_CLOUD_PROJECTS") or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT", "")
+    ids = list(dict.fromkeys(value.strip() for value in raw.split(",") if value.strip()))
+    if not ids:
+        raise ValueError("Set GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECTS, or pass --project/--projects.")
+    findings = []
+    for project_id in ids:
+        findings.extend(run_scan(project_id))
+    return findings

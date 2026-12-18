@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
+from open_gcp_scanner import scanner
 from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
@@ -82,3 +83,11 @@ def test_run_scan_queries_idle_recommenders_for_discovered_zones():
 def test_run_scan_requires_project():
     with pytest.raises(ValueError, match="GOOGLE_CLOUD_PROJECT"):
         run_scan("")
+
+
+def test_run_scans_runs_each_project_once(monkeypatch):
+    scanned = []
+    monkeypatch.setattr(scanner, "run_scan", lambda scope: scanned.append(scope) or [{"scope": {"project_id": scope}}])
+    results = scanner.run_scans("project-a, project-b,project-a")
+    assert scanned == ["project-a", "project-b"]
+    assert len(results) == 2

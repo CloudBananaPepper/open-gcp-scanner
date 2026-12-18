@@ -12,9 +12,11 @@ def build_parser():
     commands = parser.add_subparsers(dest="command")
     scan = commands.add_parser("scan", help="Run read-only inventory checks")
     scan.add_argument("--project", default=os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT"), help="Google Cloud project ID.")
+    scan.add_argument("--projects", default=os.getenv("GOOGLE_CLOUD_PROJECTS"), help="Comma-separated Google Cloud project IDs.")
     scan.add_argument("--output", choices=("table", "json"), default="table")
     server = commands.add_parser("serve", help="Run the findings API and scheduled scans")
     server.add_argument("--project", default=os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT"))
+    server.add_argument("--projects", default=os.getenv("GOOGLE_CLOUD_PROJECTS"))
     server.add_argument("--host", default="127.0.0.1")
     server.add_argument("--port", type=int, default=8000)
     return parser
@@ -39,20 +41,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "serve":
-        if not args.project:
-            parser.error("Set GOOGLE_CLOUD_PROJECT or pass --project.")
-        from .scanner import run_scan
+        if not args.project and not args.projects:
+            parser.error("Set GOOGLE_CLOUD_PROJECT(S) or pass --project(s).")
+        from .scanner import run_scans
         from .service import serve
-        serve(lambda: run_scan(args.project), host=args.host, port=args.port)
+        serve(lambda: run_scans(args.projects or args.project), host=args.host, port=args.port)
         return 0
     if args.command != "scan":
         parser.print_help()
         return 0 if args.command is None else 2
-    if not args.project:
-        parser.error("Set GOOGLE_CLOUD_PROJECT or pass --project.")
+    if not args.project and not args.projects:
+        parser.error("Set GOOGLE_CLOUD_PROJECT(S) or pass --project(s).")
     try:
-        from .scanner import run_scan
-        findings = run_scan(args.project)
+        from .scanner import run_scans
+        findings = run_scans(args.projects or args.project)
     except Exception as exc:
         print(f"Google Cloud scan failed: {exc}", file=sys.stderr)
         return 1
