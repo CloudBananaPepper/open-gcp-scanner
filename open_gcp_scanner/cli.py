@@ -58,11 +58,14 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print(f"Google Cloud scan failed: {exc}", file=sys.stderr)
         return 1
+    errors = list(getattr(findings, "errors", []))
+    for error in errors:
+        print(f"Scan warning: {error}", file=sys.stderr)
     if args.output == "json":
         print(json.dumps(findings, indent=2, default=str))
     else:
         render_table(findings)
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

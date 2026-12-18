@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
-from open_gcp_scanner import scanner
+from open_gcp_scanner import scanner, cli
 from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
@@ -104,6 +104,14 @@ def test_run_scan_queries_idle_recommenders_for_discovered_zones():
     assert any("locations/us/recommenders/google.bigquery.table.PartitionClusterRecommender" in parent for parent in queried)
     assert any("locations/europe-west2/recommenders/google.bigquery.table.PartitionClusterRecommender" in parent for parent in queried)
     assert len([parent for parent in queried if "google.bigquery.table.PartitionClusterRecommender" in parent]) == 2
+
+
+def test_cli_reports_partial_scan_errors(monkeypatch, capsys):
+    monkeypatch.setattr(scanner, "run_scans", lambda _scope: scanner.ScanFindings(
+        [], errors=["one service denied access"]))
+    assert cli.main(["scan", "--project", "project-test"]) == 1
+    captured = capsys.readouterr()
+    assert "Scan warning: one service denied access" in captured.err
 
 
 def test_run_scan_requires_project():
