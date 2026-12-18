@@ -32,6 +32,15 @@ Endpoints: `GET /health`, `GET /status`, `POST /scan`, `GET /findings` (optional
 
 Only list operations run. A disk or address may be intentionally retained, and charges vary by resource type and location. Findings are review prompts, not deletion instructions. No service-account key file is needed or accepted by the scanner itself.
 
+## Docker
+
+```bash
+docker build -t open-gcp-scanner .
+docker run --rm -p 8000:8000 -e GOOGLE_CLOUD_PROJECT="$GOOGLE_CLOUD_PROJECT" -v gcp-scanner-data:/data open-gcp-scanner
+```
+
+The image runs as a non-root user. Provide Application Default Credentials or Workload Identity Federation through the container platform. Protect the API with an authenticated proxy if exposing it beyond the host.
+
 ## Development
 
 ```bash

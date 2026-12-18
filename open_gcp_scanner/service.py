@@ -57,6 +57,8 @@ def serve(scan, host="127.0.0.1", port=8000):
             run_scan()
 
     threading.Thread(target=schedule, daemon=True).start()
+    from . import scanner as scanner_module
+    detector_count = sum(callable(getattr(scanner_module, name)) for name in dir(scanner_module) if name.startswith("find_"))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -74,11 +76,13 @@ def serve(scan, host="127.0.0.1", port=8000):
             parsed = urlparse(self.path)
             with connect() as db:
                 if parsed.path in ("/health", "/healthz"):
-                    return self.send_json({"status": "online", "scan_interval_hours": int(os.getenv("SCAN_INTERVAL_HOURS", "6"))})
+                    return self.send_json({"status": "online", "scanner_count": detector_count,
+                                           "scan_interval_hours": int(os.getenv("SCAN_INTERVAL_HOURS", "6"))})
                 if parsed.path == "/status":
                     row = db.execute("SELECT * FROM scan_runs ORDER BY id DESC LIMIT 1").fetchone()
                     counts = {item["status"]: item["count"] for item in db.execute("SELECT status,COUNT(*) AS count FROM findings GROUP BY status")}
-                    return self.send_json({"status": "online", "scheduled_jobs": 1, "scan_interval_hours": int(os.getenv("SCAN_INTERVAL_HOURS", "6")),
+                    return self.send_json({"status": "online", "scanner_count": detector_count, "active_scanners": 1,
+                        "scheduled_jobs": 1, "scan_interval_hours": int(os.getenv("SCAN_INTERVAL_HOURS", "6")),
                         "total_findings": sum(counts.values()), "open_findings": counts.get("open", 0),
                         "total_scan_runs": db.execute("SELECT COUNT(*) FROM scan_runs").fetchone()[0],
                         "last_scan": row["completed_at"] if row else None, "last_scan_status": row["status"] if row else None})
