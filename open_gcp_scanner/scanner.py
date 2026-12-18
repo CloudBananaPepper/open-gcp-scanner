@@ -109,7 +109,8 @@ def find_cost_recommendations(recommendations: Iterable[Any], location: str) -> 
 
 
 def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None,
-             snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None) -> list[dict[str, Any]]:
+             snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
+             region_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -120,6 +121,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         address_client = address_client or compute_v1.AddressesClient()
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
         instance_client = instance_client or compute_v1.InstancesClient()
+        region_client = region_client or compute_v1.RegionsClient()
         from google.cloud import recommender_v1
         recommender_client = recommender_client or recommender_v1.RecommenderClient()
     disk_pages = list(disk_client.aggregated_list(project=project_id))
@@ -135,11 +137,21 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                         for scope in (getattr(page, "items", {}) or {}) if scope.startswith("zones/")})
         zones += sorted({scope.removeprefix("zones/") for page in disk_pages
                          for scope in (getattr(page, "items", {}) or {}) if scope.startswith("zones/") and scope.removeprefix("zones/") not in zones})
-        for zone in zones:
-            for recommender_id in ("google.compute.instance.IdleResourceRecommender", "google.compute.disk.IdleResourceRecommender"):
-                parent = f"projects/{project_id}/locations/{zone}/recommenders/{recommender_id}"
+        regions = sorted({getattr(region, "name", "") for region in region_client.list(project=project_id) if getattr(region, "name", "")}) if region_client is not None else []
+        scopes = {
+            "google.compute.instance.IdleResourceRecommender": zones,
+            "google.compute.disk.IdleResourceRecommender": sorted(set(zones + regions)),
+            "google.compute.address.IdleResourceRecommender": sorted(set(regions + ["global"])),
+            "google.compute.image.IdleResourceRecommender": ["global"],
+            "google.compute.IdleResourceRecommender": zones,
+            "google.cloudsql.instance.IdleRecommender": regions,
+            "google.cloudsql.instance.OverprovisionedRecommender": regions,
+        }
+        for recommender_id, locations in scopes.items():
+            for location in locations:
+                parent = f"projects/{project_id}/locations/{location}/recommenders/{recommender_id}"
                 recs = recommender_client.list_recommendations(parent=parent)
-                findings.extend(find_cost_recommendations(recs, zone))
+                findings.extend(find_cost_recommendations(recs, location))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at

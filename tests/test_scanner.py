@@ -63,6 +63,19 @@ def test_run_scan_uses_project_scoped_readers():
     assert findings[0]["scanned_at"]
 
 
+def test_run_scan_queries_idle_recommenders_for_discovered_zones():
+    disks = SimpleNamespace(aggregated_list=lambda project: [page(disks=[])])
+    addresses = SimpleNamespace(aggregated_list=lambda project: [])
+    snapshots = SimpleNamespace(list=lambda project: [])
+    instances = SimpleNamespace(aggregated_list=lambda project: [page(instances=[])])
+    queried = []
+    recommender = SimpleNamespace(list_recommendations=lambda parent: queried.append(parent) or [])
+    run_scan("test-project", disk_client=disks, address_client=addresses, snapshot_client=snapshots,
+             instance_client=instances, recommender_client=recommender)
+    assert any("google.compute.instance.IdleResourceRecommender" in parent for parent in queried)
+    assert any("google.compute.image.IdleResourceRecommender" in parent for parent in queried)
+
+
 def test_run_scan_requires_project():
     with pytest.raises(ValueError, match="GOOGLE_CLOUD_PROJECT"):
         run_scan("")
