@@ -104,6 +104,8 @@ def test_run_scan_queries_idle_recommenders_for_discovered_zones():
     assert any("locations/us/recommenders/google.bigquery.table.PartitionClusterRecommender" in parent for parent in queried)
     assert any("locations/europe-west2/recommenders/google.bigquery.table.PartitionClusterRecommender" in parent for parent in queried)
     assert len([parent for parent in queried if "google.bigquery.table.PartitionClusterRecommender" in parent]) == 2
+    assert any("locations/us/recommenders/google.bigquery.capacityCommitments.Recommender" in parent for parent in queried)
+    assert any("locations/europe-west2/recommenders/google.bigquery.capacityCommitments.Recommender" in parent for parent in queried)
 
 
 def test_cli_reports_partial_scan_errors(monkeypatch, capsys):

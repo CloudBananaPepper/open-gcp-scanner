@@ -217,6 +217,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             "google.container.DiagnosisRecommender": sorted(set(zones + regions)),
             "google.storage.bucket.SoftDeleteRecommender": bucket_locations,
             "google.bigquery.table.PartitionClusterRecommender": bigquery_locations,
+            "google.bigquery.capacityCommitments.Recommender": bigquery_locations,
         }
         for recommender_id, locations in scopes.items():
             for location in locations:
