@@ -1,6 +1,7 @@
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -32,6 +33,15 @@ def test_find_orphaned_snapshots_only():
          SimpleNamespace(name="current", self_link="snapshot/current", source_disk="disk/active")],
         [page(disks=[SimpleNamespace(self_link="disk/active")])],
     )
+    assert [item["resource_name"] for item in findings] == ["old"]
+
+
+def test_find_stale_snapshots_uses_age_threshold():
+    now = datetime.now(timezone.utc)
+    findings = find_stale_snapshots([
+        SimpleNamespace(name="old", self_link="snapshot/old", creation_timestamp=(now - timedelta(days=100)).isoformat(), storage_locations=[]),
+        SimpleNamespace(name="new", self_link="snapshot/new", creation_timestamp=(now - timedelta(days=20)).isoformat(), storage_locations=[]),
+    ], older_than_days=90, now=now)
     assert [item["resource_name"] for item in findings] == ["old"]
 
 

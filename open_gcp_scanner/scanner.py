@@ -1,7 +1,7 @@
 """Read-only Google Cloud resource inventory checks."""
 from __future__ import annotations
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable
 
 
@@ -62,6 +62,32 @@ def find_orphaned_snapshots(snapshots: Iterable[Any], disks: Iterable[Any]) -> l
     return findings
 
 
+def find_stale_snapshots(snapshots: Iterable[Any], *, older_than_days: int = 90, now: datetime | None = None) -> list[dict[str, Any]]:
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=older_than_days)
+    findings = []
+    for snapshot in snapshots:
+        created = getattr(snapshot, "creation_timestamp", None)
+        if isinstance(created, str):
+            try:
+                created = datetime.fromisoformat(created.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        if not isinstance(created, datetime):
+            continue
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if created > cutoff:
+            continue
+        name = getattr(snapshot, "name", None) or "unknown"
+        resource_id = getattr(snapshot, "self_link", None) or name
+        findings.append({"finding_key": f"gcp:stale-snapshot:{resource_id}", "provider": "gcp", "resource_id": resource_id,
+            "resource_name": name, "resource_type": "DiskSnapshot",
+            "reason": f"Snapshot is at least {older_than_days} days old; confirm its retention requirement.",
+            "location": (getattr(snapshot, "storage_locations", None) or [None])[0], "estimated_monthly_savings": None,
+            "evidence": {"creation_timestamp": created.isoformat(), "age_days": (cutoff - created).days + older_than_days}})
+    return findings
+
+
 def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None, snapshot_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
@@ -76,7 +102,9 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
     findings = find_unattached_disks(disk_pages)
     findings.extend(find_unused_external_addresses(address_client.aggregated_list(project=project_id)))
     if snapshot_client is not None:
-        findings.extend(find_orphaned_snapshots(snapshot_client.list(project=project_id), disk_pages))
+        snapshots = list(snapshot_client.list(project=project_id))
+        findings.extend(find_orphaned_snapshots(snapshots, disk_pages))
+        findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
