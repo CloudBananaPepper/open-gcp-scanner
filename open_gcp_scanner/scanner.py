@@ -99,12 +99,20 @@ def find_cost_recommendations(recommendations: Iterable[Any], location: str) -> 
         name = getattr(recommendation, "name", None) or "unknown"
         resource_name = name.rsplit("/", 1)[-1]
         subtype = getattr(recommendation, "recommender_subtype", None) or "CostOptimization"
+        projection = getattr(getattr(recommendation, "primary_impact", None), "cost_projection", None)
+        money = (getattr(projection, "cost_in_local_currency", None) or getattr(projection, "cost", None)) if projection else None
+        duration = getattr(projection, "duration", None) if projection else None
+        duration_seconds = (getattr(duration, "seconds", 0) or 0) + (getattr(duration, "nanos", 0) or 0) / 1_000_000_000 if duration else 0
+        amount = (getattr(money, "units", 0) or 0) + (getattr(money, "nanos", 0) or 0) / 1_000_000_000 if money else None
+        monthly_savings = (-amount * (30 * 24 * 60 * 60) / duration_seconds) if amount is not None and amount < 0 and duration_seconds > 0 else None
         findings.append({"finding_key": f"gcp:recommender:{name}", "provider": "gcp", "resource_id": name,
             "resource_name": resource_name, "resource_type": "CostRecommendation",
             "reason": getattr(recommendation, "description", None) or f"Google Cloud recommends reviewing {subtype}.",
-            "location": location, "estimated_monthly_savings": None,
+            "location": location, "estimated_monthly_savings": round(monthly_savings, 2) if monthly_savings is not None else None,
             "evidence": {"recommender_subtype": subtype, "state": str(state) if state is not None else None,
-                         "priority": str(getattr(recommendation, "priority", ""))}})
+                         "priority": str(getattr(recommendation, "priority", "")),
+                         "projected_cost": amount, "projected_cost_currency": getattr(money, "currency_code", None) if money else None,
+                         "projected_cost_duration_seconds": duration_seconds or None}})
     return findings
 
 

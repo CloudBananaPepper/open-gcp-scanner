@@ -1,6 +1,6 @@
 # Open GCP Scanner
 
-A read-only scanner using the official Google Cloud Compute and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle VMs, disks, addresses, images, reservations, and Cloud SQL instances. The scanner does not change resources; verify each finding before acting.
+A read-only scanner using the official Google Cloud Compute and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle VMs, disks, addresses, images, reservations, and Cloud SQL instances. It shows normalized monthly savings when Google provides a cost projection. The scanner does not change resources; verify each finding before acting.
 
 ## Install
 

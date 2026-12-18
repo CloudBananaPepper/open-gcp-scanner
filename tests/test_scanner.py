@@ -47,12 +47,13 @@ def test_find_stale_snapshots_uses_age_threshold():
 
 def test_find_cost_recommendations_only_include_active_recommendations():
     recommendations = [
-        SimpleNamespace(name="projects/p/locations/z/recommenders/r/recommendations/idle-vm", description="Stop idle VM", recommender_subtype="IDLE_VM", state_info=SimpleNamespace(state="ACTIVE"), priority="P2"),
+        SimpleNamespace(name="projects/p/locations/z/recommenders/r/recommendations/idle-vm", description="Stop idle VM", recommender_subtype="IDLE_VM", state_info=SimpleNamespace(state="ACTIVE"), priority="P2", primary_impact=SimpleNamespace(cost_projection=SimpleNamespace(cost=SimpleNamespace(units=-20, nanos=0, currency_code="USD"), cost_in_local_currency=None, duration=SimpleNamespace(seconds=2592000, nanos=0)))),
         SimpleNamespace(name="projects/p/locations/z/recommenders/r/recommendations/done", description="Already applied", recommender_subtype="IDLE_VM", state_info=SimpleNamespace(state="SUCCEEDED"), priority="P3"),
     ]
     findings = find_cost_recommendations(recommendations, "us-central1-a")
     assert len(findings) == 1
     assert findings[0]["resource_type"] == "CostRecommendation"
+    assert findings[0]["estimated_monthly_savings"] == 20
 
 
 def test_run_scan_uses_project_scoped_readers():

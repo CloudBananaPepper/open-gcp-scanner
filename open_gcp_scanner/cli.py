@@ -26,7 +26,10 @@ def render_table(findings: list[dict[str, Any]]) -> None:
         return
     print(f"Open GCP Scanner — {len(findings)} finding(s)")
     for item in findings:
-        print(f"- {item['resource_type']}: {item['resource_name']} — {item['reason']} [{item.get('location') or 'unknown location'}]")
+        savings = item.get("estimated_monthly_savings")
+        currency = (item.get("evidence") or {}).get("projected_cost_currency") or ""
+        suffix = f" — estimated {currency} {savings:.2f}/month" if savings is not None else ""
+        print(f"- {item['resource_type']}: {item['resource_name']} — {item['reason']} [{item.get('location') or 'unknown location'}]{suffix}")
         print(f"  {item['resource_id']}")
 
 
