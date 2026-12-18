@@ -1,6 +1,6 @@
 # Open GCP Scanner
 
-A read-only scanner using the official Google Cloud Compute, Storage, BigQuery, and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle and rightsized VMs, managed instance groups, disks, addresses, images, reservations, Cloud SQL instances, Cloud Run services, GKE clusters, Cloud Storage soft-delete costs, BigQuery partitioning/clustering opportunities, and BigQuery slot commitment recommendations discovered from dataset locations. It shows normalized monthly savings when Google provides a cost projection. The scanner does not change resources; verify each finding before acting.
+A read-only scanner using the official Google Cloud Compute, Storage, BigQuery, and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle and rightsized VMs, managed instance groups, disks, addresses, images, reservations, Cloud SQL instances, Cloud Run services, GKE clusters, Cloud Storage soft-delete costs, BigQuery partitioning/clustering opportunities, BigQuery slot commitment recommendations, and Cloud Billing budgets with project filters and alert thresholds. It shows normalized monthly savings when Google provides a cost projection. The scanner does not change resources; verify each finding before acting.
 
 ## Install
 
@@ -12,7 +12,7 @@ pip install -e '.[dev]'
 
 ## Authenticate and scan
 
-Uses Google Application Default Credentials. For local development run `gcloud auth application-default login`; in production use an attached service account or Workload Identity Federation. Set `GOOGLE_CLOUD_PROJECT` or pass the project explicitly. Enable the Recommender API and grant Compute and Storage read access plus permission to list the relevant Compute Engine, Cloud SQL, Cloud Run, GKE, and Cloud Storage recommendations (commonly through Recommender Viewer and the product-specific viewer roles).
+Uses Google Application Default Credentials. For local development run `gcloud auth application-default login`; in production use an attached service account or Workload Identity Federation. Set `GOOGLE_CLOUD_PROJECT` or pass the project explicitly. Enable the Recommender API and grant Compute and Storage read access plus permission to list the relevant Compute Engine, Cloud SQL, Cloud Run, GKE, and Cloud Storage recommendations (commonly through Recommender Viewer and the product-specific viewer roles). For budget findings, also enable the Cloud Billing Budgets API and grant resourcemanager.projects.get on the project and billing.budgets.list on its billing account.
 
 ```bash
 export GOOGLE_CLOUD_PROJECT="my-project-id"

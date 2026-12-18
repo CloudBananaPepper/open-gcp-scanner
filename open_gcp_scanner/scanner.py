@@ -137,9 +137,41 @@ def find_cost_recommendations(recommendations: Iterable[Any], location: str) -> 
     return findings
 
 
+def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]]:
+    findings = []
+    for budget in budgets:
+        budget_filter = getattr(budget, "budget_filter", None)
+        projects = list(getattr(budget_filter, "projects", None) or [])
+        if projects and f"projects/{project_id}" not in projects and project_id not in projects:
+            continue
+        amount = getattr(budget, "amount", None)
+        money = getattr(amount, "specified_amount", None) or getattr(amount, "last_period_amount", None)
+        amount_value = None
+        if money is not None:
+            amount_value = float(getattr(money, "units", 0) or 0) + float(getattr(money, "nanos", 0) or 0) / 1_000_000_000
+        thresholds = [round(float(rule.threshold_percent) * 100, 2)
+                      for rule in (getattr(budget, "threshold_rules", None) or [])
+                      if getattr(rule, "threshold_percent", None) is not None]
+        budget_id = getattr(budget, "name", None) or getattr(budget, "display_name", None) or "unknown"
+        billing_account = budget_id.split("/budgets/")[0] if "/budgets/" in budget_id else None
+        findings.append({"finding_key": f"gcp:budget:{budget_id}", "provider": "gcp",
+            "resource_id": budget_id, "resource_name": getattr(budget, "display_name", None) or budget_id,
+            "resource_type": "CostBudget", "reason": "Configured Google Cloud billing budget and alert thresholds.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"budget_amount": amount_value,
+                "amount_currency": getattr(money, "currency_code", None) if money else None,
+                "amount_basis": "specified" if getattr(amount, "specified_amount", None) else "last_period" if money else None,
+                "calendar_period": getattr(budget_filter, "calendar_period", None),
+                "projects": projects, "services": list(getattr(budget_filter, "services", None) or []),
+                "alert_thresholds_percent": sorted(thresholds), "billing_account": billing_account},
+            "scope": {"billing_account": billing_account}})
+    return findings
+
+
 def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None,
              snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
-             region_client: Any = None, storage_client: Any = None, bigquery_client: Any = None) -> list[dict[str, Any]]:
+             region_client: Any = None, storage_client: Any = None, bigquery_client: Any = None,
+             billing_client: Any = None, budget_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -157,6 +189,10 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         storage_client = storage_client or storage.Client(project=project_id)
         from google.cloud import bigquery
         bigquery_client = bigquery_client or bigquery.Client(project=project_id)
+        from google.cloud import billing_v1
+        from google.cloud.billing import budgets_v1
+        billing_client = billing_client or billing_v1.CloudBillingClient()
+        budget_client = budget_client or budgets_v1.BudgetServiceClient()
     errors = []
     findings = []
     try:
@@ -225,10 +261,18 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 _collect(findings, errors, f"{recommender_id} ({location})",
                          lambda: find_cost_recommendations(
                              recommender_client.list_recommendations(parent=parent), location))
+    if billing_client is not None and budget_client is not None:
+        def load_budgets():
+            info = billing_client.get_project_billing_info(name=f"projects/{project_id}")
+            billing_account = getattr(info, "billing_account_name", None)
+            if not getattr(info, "billing_enabled", False) or not billing_account:
+                return []
+            return find_budgets(budget_client.list_budgets(parent=billing_account), project_id)
+        _collect(findings, errors, "Cloud Billing budgets", load_budgets)
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
-        finding["scope"] = {"project_id": project_id}
+        finding.setdefault("scope", {"project_id": project_id})
     return ScanFindings(findings, errors=errors)
 
 
@@ -248,4 +292,13 @@ def run_scans(project_ids: str | None = None) -> list[dict[str, Any]]:
             continue
         findings.extend(result)
         errors.extend(f"{project_id}: {error}" for error in getattr(result, "errors", []))
-    return ScanFindings(findings, errors=errors)
+    unique_findings = []
+    seen_budgets = set()
+    for finding in findings:
+        key = finding.get("finding_key")
+        if finding.get("resource_type") == "CostBudget":
+            if key in seen_budgets:
+                continue
+            seen_budgets.add(key)
+        unique_findings.append(finding)
+    return ScanFindings(unique_findings, errors=errors)

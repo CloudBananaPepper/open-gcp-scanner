@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -56,6 +56,37 @@ def test_find_cost_recommendations_only_include_active_recommendations():
     assert findings[0]["resource_type"] == "google.compute.instance.IdleResourceRecommender"
     assert findings[0]["resource_id"].endswith("instances/vm-1")
     assert findings[0]["estimated_monthly_savings"] == 20
+
+
+def test_find_budgets_preserves_scope_filters_and_thresholds():
+    budget = SimpleNamespace(name="billingAccounts/ABC/budgets/monthly", display_name="monthly",
+        budget_filter=SimpleNamespace(projects=["projects/test-project"], services=["services/compute.googleapis.com"],
+                                      calendar_period="MONTH"),
+        amount=SimpleNamespace(specified_amount=SimpleNamespace(units=250, nanos=500000000, currency_code="USD")),
+        threshold_rules=[SimpleNamespace(threshold_percent=0.9), SimpleNamespace(threshold_percent=0.5)])
+    finding = find_budgets([budget], "test-project")[0]
+    assert finding["resource_type"] == "CostBudget"
+    assert finding["evidence"]["budget_amount"] == 250.5
+    assert finding["evidence"]["alert_thresholds_percent"] == [50.0, 90.0]
+    assert finding["scope"] == {"billing_account": "billingAccounts/ABC"}
+    assert find_budgets([budget], "other-project") == []
+
+
+def test_run_scan_lists_budgets_for_project_billing_account():
+    queried = {}
+    billing = SimpleNamespace(get_project_billing_info=lambda **kwargs:
+        queried.update(kwargs) or SimpleNamespace(billing_enabled=True, billing_account_name="billingAccounts/ABC"))
+    budget = SimpleNamespace(name="billingAccounts/ABC/budgets/monthly", display_name="monthly",
+        budget_filter=SimpleNamespace(projects=[], services=[], calendar_period="MONTH"),
+        amount=SimpleNamespace(specified_amount=SimpleNamespace(units=100, nanos=0, currency_code="USD")),
+        threshold_rules=[])
+    budgets = SimpleNamespace(list_budgets=lambda **kwargs: queried.update(kwargs) or [budget])
+    findings = run_scan("test-project", disk_client=SimpleNamespace(aggregated_list=lambda **kwargs: []),
+        address_client=SimpleNamespace(aggregated_list=lambda **kwargs: []),
+        billing_client=billing, budget_client=budgets)
+    assert queried == {"name": "projects/test-project", "parent": "billingAccounts/ABC"}
+    budget_finding = next(item for item in findings if item["resource_type"] == "CostBudget")
+    assert budget_finding["scope"] == {"billing_account": "billingAccounts/ABC"}
 
 
 def test_run_scan_uses_project_scoped_readers():
