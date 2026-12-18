@@ -72,11 +72,16 @@ def test_run_scan_queries_idle_recommenders_for_discovered_zones():
     snapshots = SimpleNamespace(list=lambda project: [])
     instances = SimpleNamespace(aggregated_list=lambda project: [page(instances=[])])
     storage = SimpleNamespace(list_buckets=lambda project: [SimpleNamespace(location="US")])
+    bigquery = SimpleNamespace(list_datasets=lambda project: [
+        SimpleNamespace(location="US"), SimpleNamespace(location="europe-west2"),
+        SimpleNamespace(location="US"),
+    ])
     regions = SimpleNamespace(list=lambda project: [SimpleNamespace(name="us-central1")])
     queried = []
     recommender = SimpleNamespace(list_recommendations=lambda parent: queried.append(parent) or [])
     run_scan("test-project", disk_client=disks, address_client=addresses, snapshot_client=snapshots,
-             instance_client=instances, recommender_client=recommender, storage_client=storage, region_client=regions)
+             instance_client=instances, recommender_client=recommender, storage_client=storage,
+             bigquery_client=bigquery, region_client=regions)
     assert any("google.compute.instance.IdleResourceRecommender" in parent for parent in queried)
     assert any("google.compute.instance.MachineTypeRecommender" in parent for parent in queried)
     assert any("google.compute.instanceGroupManager.MachineTypeRecommender" in parent for parent in queried)
@@ -86,6 +91,9 @@ def test_run_scan_queries_idle_recommenders_for_discovered_zones():
     assert any("locations/us-central1/recommenders/google.run.service.CostRecommender" in parent for parent in queried)
     assert any("locations/us-central1/recommenders/google.compute.commitment.UsageCommitmentRecommender" in parent for parent in queried)
     assert any("google.compute.image.IdleResourceRecommender" in parent for parent in queried)
+    assert any("locations/us/recommenders/google.bigquery.table.PartitionClusterRecommender" in parent for parent in queried)
+    assert any("locations/europe-west2/recommenders/google.bigquery.table.PartitionClusterRecommender" in parent for parent in queried)
+    assert len([parent for parent in queried if "google.bigquery.table.PartitionClusterRecommender" in parent]) == 2
 
 
 def test_run_scan_requires_project():

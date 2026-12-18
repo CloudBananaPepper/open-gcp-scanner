@@ -122,7 +122,7 @@ def find_cost_recommendations(recommendations: Iterable[Any], location: str) -> 
 
 def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None,
              snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
-             region_client: Any = None, storage_client: Any = None) -> list[dict[str, Any]]:
+             region_client: Any = None, storage_client: Any = None, bigquery_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -138,6 +138,8 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         recommender_client = recommender_client or recommender_v1.RecommenderClient()
         from google.cloud import storage
         storage_client = storage_client or storage.Client(project=project_id)
+        from google.cloud import bigquery
+        bigquery_client = bigquery_client or bigquery.Client(project=project_id)
     disk_pages = list(disk_client.aggregated_list(project=project_id))
     findings = find_unattached_disks(disk_pages)
     findings.extend(find_unused_external_addresses(address_client.aggregated_list(project=project_id)))
@@ -154,6 +156,9 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         regions = sorted({getattr(region, "name", "") for region in region_client.list(project=project_id) if getattr(region, "name", "")}) if region_client is not None else []
         bucket_locations = sorted({str(getattr(bucket, "location", "global") or "global").lower()
                                    for bucket in storage_client.list_buckets(project=project_id)}) if storage_client is not None else []
+        bigquery_locations = sorted({str(getattr(dataset, "location", "") or "").lower()
+                                     for dataset in bigquery_client.list_datasets(project=project_id)
+                                     if getattr(dataset, "location", None)}) if bigquery_client is not None else []
         scopes = {
             "google.compute.instance.IdleResourceRecommender": zones,
             "google.compute.instance.MachineTypeRecommender": zones,
@@ -168,6 +173,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             "google.run.service.CostRecommender": regions,
             "google.container.DiagnosisRecommender": sorted(set(zones + regions)),
             "google.storage.bucket.SoftDeleteRecommender": bucket_locations,
+            "google.bigquery.table.PartitionClusterRecommender": bigquery_locations,
         }
         for recommender_id, locations in scopes.items():
             for location in locations:
