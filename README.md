@@ -1,6 +1,6 @@
 # Open GCP Scanner
 
-A read-only scanner using the official Google Cloud Compute SDK for Python. It finds unattached persistent disks, unused reserved external addresses, snapshots whose source disks no longer exist, and snapshots older than the configured retention review threshold. It does not change resources or estimate savings; verify each resource and its actual billing before acting.
+A read-only scanner using the official Google Cloud Compute and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active idle-VM and idle-disk recommendations from Google Cloud Recommender. The scanner does not change resources; verify each finding before acting.
 
 ## Install
 
@@ -12,7 +12,7 @@ pip install -e '.[dev]'
 
 ## Authenticate and scan
 
-Uses Google Application Default Credentials. For local development run `gcloud auth application-default login`; in production use an attached service account or Workload Identity Federation. Set `GOOGLE_CLOUD_PROJECT` or pass the project explicitly. Grant Compute Viewer or narrower read-only permissions.
+Uses Google Application Default Credentials. For local development run `gcloud auth application-default login`; in production use an attached service account or Workload Identity Federation. Set `GOOGLE_CLOUD_PROJECT` or pass the project explicitly. Grant Compute read access and permission to list Compute Engine idle VM and disk recommendations (commonly through Recommender Viewer).
 
 ```bash
 export GOOGLE_CLOUD_PROJECT="my-project-id"

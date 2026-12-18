@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -43,6 +43,16 @@ def test_find_stale_snapshots_uses_age_threshold():
         SimpleNamespace(name="new", self_link="snapshot/new", creation_timestamp=(now - timedelta(days=20)).isoformat(), storage_locations=[]),
     ], older_than_days=90, now=now)
     assert [item["resource_name"] for item in findings] == ["old"]
+
+
+def test_find_cost_recommendations_only_include_active_recommendations():
+    recommendations = [
+        SimpleNamespace(name="projects/p/locations/z/recommenders/r/recommendations/idle-vm", description="Stop idle VM", recommender_subtype="IDLE_VM", state_info=SimpleNamespace(state="ACTIVE"), priority="P2"),
+        SimpleNamespace(name="projects/p/locations/z/recommenders/r/recommendations/done", description="Already applied", recommender_subtype="IDLE_VM", state_info=SimpleNamespace(state="SUCCEEDED"), priority="P3"),
+    ]
+    findings = find_cost_recommendations(recommendations, "us-central1-a")
+    assert len(findings) == 1
+    assert findings[0]["resource_type"] == "CostRecommendation"
 
 
 def test_run_scan_uses_project_scoped_readers():

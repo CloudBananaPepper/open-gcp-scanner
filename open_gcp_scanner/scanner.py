@@ -88,7 +88,28 @@ def find_stale_snapshots(snapshots: Iterable[Any], *, older_than_days: int = 90,
     return findings
 
 
-def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None, snapshot_client: Any = None) -> list[dict[str, Any]]:
+def find_cost_recommendations(recommendations: Iterable[Any], location: str) -> list[dict[str, Any]]:
+    findings = []
+    for recommendation in recommendations:
+        state_info = getattr(recommendation, "state_info", None)
+        state = getattr(state_info, "state", None)
+        state = getattr(state, "name", state)
+        if state and str(state).upper() not in ("ACTIVE", "1"):
+            continue
+        name = getattr(recommendation, "name", None) or "unknown"
+        resource_name = name.rsplit("/", 1)[-1]
+        subtype = getattr(recommendation, "recommender_subtype", None) or "CostOptimization"
+        findings.append({"finding_key": f"gcp:recommender:{name}", "provider": "gcp", "resource_id": name,
+            "resource_name": resource_name, "resource_type": "CostRecommendation",
+            "reason": getattr(recommendation, "description", None) or f"Google Cloud recommends reviewing {subtype}.",
+            "location": location, "estimated_monthly_savings": None,
+            "evidence": {"recommender_subtype": subtype, "state": str(state) if state is not None else None,
+                         "priority": str(getattr(recommendation, "priority", ""))}})
+    return findings
+
+
+def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None,
+             snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -98,6 +119,9 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         disk_client = disk_client or compute_v1.DisksClient()
         address_client = address_client or compute_v1.AddressesClient()
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
+        instance_client = instance_client or compute_v1.InstancesClient()
+        from google.cloud import recommender_v1
+        recommender_client = recommender_client or recommender_v1.RecommenderClient()
     disk_pages = list(disk_client.aggregated_list(project=project_id))
     findings = find_unattached_disks(disk_pages)
     findings.extend(find_unused_external_addresses(address_client.aggregated_list(project=project_id)))
@@ -105,6 +129,17 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         snapshots = list(snapshot_client.list(project=project_id))
         findings.extend(find_orphaned_snapshots(snapshots, disk_pages))
         findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
+    if recommender_client is not None and instance_client is not None:
+        instance_pages = list(instance_client.aggregated_list(project=project_id))
+        zones = sorted({scope.removeprefix("zones/") for page in instance_pages
+                        for scope in (getattr(page, "items", {}) or {}) if scope.startswith("zones/")})
+        zones += sorted({scope.removeprefix("zones/") for page in disk_pages
+                         for scope in (getattr(page, "items", {}) or {}) if scope.startswith("zones/") and scope.removeprefix("zones/") not in zones})
+        for zone in zones:
+            for recommender_id in ("google.compute.instance.IdleResourceRecommender", "google.compute.disk.IdleResourceRecommender"):
+                parent = f"projects/{project_id}/locations/{zone}/recommenders/{recommender_id}"
+                recs = recommender_client.list_recommendations(parent=parent)
+                findings.extend(find_cost_recommendations(recs, zone))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
