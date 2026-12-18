@@ -24,13 +24,15 @@ def render_table(findings: list[dict[str, Any]]) -> None:
     if not findings:
         print("No potentially wasteful resources found.")
         return
-    print(f"Open GCP Scanner — {len(findings)} finding(s)")
+    total_savings = sum(item.get("estimated_monthly_savings") or 0 for item in findings)
+    print(f"Open GCP Scanner — {len(findings)} finding(s) | estimated {total_savings:.2f}/month")
     for item in findings:
         savings = item.get("estimated_monthly_savings")
         currency = (item.get("evidence") or {}).get("projected_cost_currency") or ""
         suffix = f" — estimated {currency} {savings:.2f}/month" if savings is not None else ""
         print(f"- {item['resource_type']}: {item['resource_name']} — {item['reason']} [{item.get('location') or 'unknown location'}]{suffix}")
         print(f"  {item['resource_id']}")
+    print(f"Potential savings estimate: {total_savings:.2f}/month")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -24,8 +24,11 @@ def serve(scan, host="127.0.0.1", port=8000):
     with connect() as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS scan_runs(id INTEGER PRIMARY KEY, status TEXT, findings_count INTEGER DEFAULT 0, errors TEXT, started_at TEXT, completed_at TEXT);
-        CREATE TABLE IF NOT EXISTS findings(finding_key TEXT PRIMARY KEY, resource_id TEXT, resource_name TEXT, resource_type TEXT, reason TEXT, location TEXT, estimated_monthly_savings REAL, evidence TEXT, scope TEXT, status TEXT DEFAULT 'open', first_seen_at TEXT, last_seen_at TEXT, last_scan_id INTEGER);
+        CREATE TABLE IF NOT EXISTS findings(finding_key TEXT PRIMARY KEY, resource_id TEXT, resource_name TEXT, resource_type TEXT, reason TEXT, location TEXT, estimated_monthly_savings REAL, evidence TEXT, scope TEXT, status TEXT DEFAULT 'open', status_changed_at TEXT, first_seen_at TEXT, last_seen_at TEXT, last_scan_id INTEGER);
         """)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(findings)")}
+        if "status_changed_at" not in columns:
+            db.execute("ALTER TABLE findings ADD COLUMN status_changed_at TEXT")
 
     def run_scan():
         with lock:
@@ -71,10 +74,22 @@ def serve(scan, host="127.0.0.1", port=8000):
             parsed = urlparse(self.path)
             with connect() as db:
                 if parsed.path in ("/health", "/healthz"):
-                    return self.send_json({"status": "ok"})
-                if parsed.path in ("/", "/status"):
+                    return self.send_json({"status": "online", "scan_interval_hours": int(os.getenv("SCAN_INTERVAL_HOURS", "6"))})
+                if parsed.path == "/status":
                     row = db.execute("SELECT * FROM scan_runs ORDER BY id DESC LIMIT 1").fetchone()
-                    return self.send_json({"status": "ready", "latest_scan": dict(row) if row else None})
+                    counts = {item["status"]: item["count"] for item in db.execute("SELECT status,COUNT(*) AS count FROM findings GROUP BY status")}
+                    return self.send_json({"status": "online", "scheduled_jobs": 1, "scan_interval_hours": int(os.getenv("SCAN_INTERVAL_HOURS", "6")),
+                        "total_findings": sum(counts.values()), "open_findings": counts.get("open", 0),
+                        "total_scan_runs": db.execute("SELECT COUNT(*) FROM scan_runs").fetchone()[0],
+                        "last_scan": row["completed_at"] if row else None, "last_scan_status": row["status"] if row else None})
+                if parsed.path == "/":
+                    rows = db.execute("SELECT status,estimated_monthly_savings FROM findings").fetchall()
+                    latest = db.execute("SELECT completed_at FROM scan_runs ORDER BY id DESC LIMIT 1").fetchone()
+                    return self.send_json({"app": "Open Azure Scanner", "status": "online", "total_findings": len(rows),
+                        "open": sum(1 for item in rows if item["status"] == "open"), "fixed": sum(1 for item in rows if item["status"] == "fixed"),
+                        "potential_savings_per_month": f"${sum(item['estimated_monthly_savings'] or 0 for item in rows):.2f}",
+                        "last_scan": latest["completed_at"] if latest and latest["completed_at"] else "Never",
+                        "endpoints": {"POST /scan": "Trigger scan", "GET /findings": "List findings", "PUT /findings/{finding_key}/status": "Update finding status", "GET /summary": "Savings and status summary", "GET /scans": "Scan history"}})
                 if parsed.path == "/findings":
                     query = parse_qs(parsed.query)
                     filters, args = [], []
@@ -92,7 +107,8 @@ def serve(scan, host="127.0.0.1", port=8000):
                     return self.send_json(results)
                 if parsed.path == "/summary":
                     counts = db.execute("SELECT status,COUNT(*) AS count FROM findings GROUP BY status")
-                    return self.send_json({"findings": {row["status"]: row["count"] for row in counts}, "scans": db.execute("SELECT COUNT(*) FROM scan_runs").fetchone()[0]})
+                    savings = db.execute("SELECT COALESCE(SUM(estimated_monthly_savings),0) FROM findings").fetchone()[0]
+                    return self.send_json({"findings": {row["status"]: row["count"] for row in counts}, "potential_savings_per_month": round(savings,2), "scans": db.execute("SELECT COUNT(*) FROM scan_runs").fetchone()[0]})
                 if parsed.path == "/scans":
                     return self.send_json([dict(row) for row in db.execute("SELECT * FROM scan_runs ORDER BY id DESC LIMIT 100")])
             return self.send_json({"error": "not found"}, 404)
@@ -100,8 +116,8 @@ def serve(scan, host="127.0.0.1", port=8000):
         def do_POST(self):
             if urlparse(self.path).path != "/scan":
                 return self.send_json({"error": "not found"}, 404)
-            result = run_scan()
-            return self.send_json(result, 200 if result["status"] == "completed" else 500)
+            threading.Thread(target=run_scan, daemon=True).start()
+            return self.send_json({"status": "scan_triggered"})
 
         def do_PUT(self):
             parts = urlparse(self.path).path.strip("/").split("/")
@@ -114,7 +130,7 @@ def serve(scan, host="127.0.0.1", port=8000):
             if status not in VALID_STATUSES:
                 return self.send_json({"error": "invalid status"}, 400)
             with connect() as db:
-                result = db.execute("UPDATE findings SET status=? WHERE finding_key=?", (status, unquote(parts[1])))
+                result = db.execute("UPDATE findings SET status=?,status_changed_at=? WHERE finding_key=?", (status, datetime.now(timezone.utc).isoformat(), unquote(parts[1])))
             if not result.rowcount:
                 return self.send_json({"error": "finding not found"}, 404)
             return self.send_json({"status": status})
