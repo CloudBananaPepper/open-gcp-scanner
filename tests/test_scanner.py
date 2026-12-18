@@ -74,6 +74,7 @@ def test_run_scan_queries_idle_recommenders_for_discovered_zones():
     run_scan("test-project", disk_client=disks, address_client=addresses, snapshot_client=snapshots,
              instance_client=instances, recommender_client=recommender)
     assert any("google.compute.instance.IdleResourceRecommender" in parent for parent in queried)
+    assert any("google.compute.instance.MachineTypeRecommender" in parent for parent in queried)
     assert any("google.compute.image.IdleResourceRecommender" in parent for parent in queried)
 
 

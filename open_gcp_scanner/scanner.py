@@ -148,12 +148,15 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         regions = sorted({getattr(region, "name", "") for region in region_client.list(project=project_id) if getattr(region, "name", "")}) if region_client is not None else []
         scopes = {
             "google.compute.instance.IdleResourceRecommender": zones,
+            "google.compute.instance.MachineTypeRecommender": zones,
             "google.compute.disk.IdleResourceRecommender": sorted(set(zones + regions)),
             "google.compute.address.IdleResourceRecommender": sorted(set(regions + ["global"])),
             "google.compute.image.IdleResourceRecommender": ["global"],
             "google.compute.IdleResourceRecommender": zones,
+            "google.compute.commitment.UsageCommitmentRecommender": regions,
             "google.cloudsql.instance.IdleRecommender": regions,
             "google.cloudsql.instance.OverprovisionedRecommender": regions,
+            "google.run.service.CostRecommender": regions,
         }
         for recommender_id, locations in scopes.items():
             for location in locations:
