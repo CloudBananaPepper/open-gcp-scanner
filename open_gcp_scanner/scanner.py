@@ -5,6 +5,23 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable
 
 
+
+class ScanFindings(list):
+    """Findings from a scan, including non-fatal service errors."""
+
+    def __init__(self, values=(), *, errors=None):
+        super().__init__(values)
+        self.errors = list(errors or [])
+
+
+def _collect(findings, errors, label, operation):
+    try:
+        findings.extend(operation())
+        return True
+    except Exception as exc:
+        errors.append(f"{label}: {exc}")
+        return False
+
 def _scoped_resources(pages: Iterable[Any], attribute: str):
     for page in pages:
         for scope, scoped_list in (getattr(page, "items", {}) or {}).items():
@@ -140,25 +157,51 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         storage_client = storage_client or storage.Client(project=project_id)
         from google.cloud import bigquery
         bigquery_client = bigquery_client or bigquery.Client(project=project_id)
-    disk_pages = list(disk_client.aggregated_list(project=project_id))
-    findings = find_unattached_disks(disk_pages)
-    findings.extend(find_unused_external_addresses(address_client.aggregated_list(project=project_id)))
+    errors = []
+    findings = []
+    try:
+        disk_pages = list(disk_client.aggregated_list(project=project_id))
+        findings.extend(find_unattached_disks(disk_pages))
+    except Exception as exc:
+        disk_pages = []
+        errors.append(f"Persistent disks: {exc}")
+    _collect(findings, errors, "External addresses",
+             lambda: find_unused_external_addresses(address_client.aggregated_list(project=project_id)))
     if snapshot_client is not None:
-        snapshots = list(snapshot_client.list(project=project_id))
-        findings.extend(find_orphaned_snapshots(snapshots, disk_pages))
-        findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
+        try:
+            snapshots = list(snapshot_client.list(project=project_id))
+            findings.extend(find_orphaned_snapshots(snapshots, disk_pages))
+            findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
+        except Exception as exc:
+            errors.append(f"Disk snapshots: {exc}")
     if recommender_client is not None and instance_client is not None:
-        instance_pages = list(instance_client.aggregated_list(project=project_id))
+        try:
+            instance_pages = list(instance_client.aggregated_list(project=project_id))
+        except Exception as exc:
+            instance_pages = []
+            errors.append(f"Compute instances: {exc}")
         zones = sorted({scope.removeprefix("zones/") for page in instance_pages
                         for scope in (getattr(page, "items", {}) or {}) if scope.startswith("zones/")})
         zones += sorted({scope.removeprefix("zones/") for page in disk_pages
                          for scope in (getattr(page, "items", {}) or {}) if scope.startswith("zones/") and scope.removeprefix("zones/") not in zones})
-        regions = sorted({getattr(region, "name", "") for region in region_client.list(project=project_id) if getattr(region, "name", "")}) if region_client is not None else []
-        bucket_locations = sorted({str(getattr(bucket, "location", "global") or "global").lower()
-                                   for bucket in storage_client.list_buckets(project=project_id)}) if storage_client is not None else []
-        bigquery_locations = sorted({str(getattr(dataset, "location", "") or "").lower()
-                                     for dataset in bigquery_client.list_datasets(project=project_id)
-                                     if getattr(dataset, "location", None)}) if bigquery_client is not None else []
+        try:
+            regions = sorted({getattr(region, "name", "") for region in region_client.list(project=project_id) if getattr(region, "name", "")}) if region_client is not None else []
+        except Exception as exc:
+            regions = []
+            errors.append(f"Compute regions: {exc}")
+        try:
+            bucket_locations = sorted({str(getattr(bucket, "location", "global") or "global").lower()
+                                       for bucket in storage_client.list_buckets(project=project_id)}) if storage_client is not None else []
+        except Exception as exc:
+            bucket_locations = []
+            errors.append(f"Cloud Storage buckets: {exc}")
+        try:
+            bigquery_locations = sorted({str(getattr(dataset, "location", "") or "").lower()
+                                         for dataset in bigquery_client.list_datasets(project=project_id)
+                                         if getattr(dataset, "location", None)}) if bigquery_client is not None else []
+        except Exception as exc:
+            bigquery_locations = []
+            errors.append(f"BigQuery datasets: {exc}")
         scopes = {
             "google.compute.instance.IdleResourceRecommender": zones,
             "google.compute.instance.MachineTypeRecommender": zones,
@@ -178,13 +221,14 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         for recommender_id, locations in scopes.items():
             for location in locations:
                 parent = f"projects/{project_id}/locations/{location}/recommenders/{recommender_id}"
-                recs = recommender_client.list_recommendations(parent=parent)
-                findings.extend(find_cost_recommendations(recs, location))
+                _collect(findings, errors, f"{recommender_id} ({location})",
+                         lambda: find_cost_recommendations(
+                             recommender_client.list_recommendations(parent=parent), location))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
         finding["scope"] = {"project_id": project_id}
-    return findings
+    return ScanFindings(findings, errors=errors)
 
 
 def run_scans(project_ids: str | None = None) -> list[dict[str, Any]]:
@@ -194,6 +238,13 @@ def run_scans(project_ids: str | None = None) -> list[dict[str, Any]]:
     if not ids:
         raise ValueError("Set GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECTS, or pass --project/--projects.")
     findings = []
+    errors = []
     for project_id in ids:
-        findings.extend(run_scan(project_id))
-    return findings
+        try:
+            result = run_scan(project_id)
+        except Exception as exc:
+            errors.append(f"{project_id}: {exc}")
+            continue
+        findings.extend(result)
+        errors.extend(f"{project_id}: {error}" for error in getattr(result, "errors", []))
+    return ScanFindings(findings, errors=errors)

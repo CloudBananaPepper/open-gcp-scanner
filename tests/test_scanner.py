@@ -66,6 +66,16 @@ def test_run_scan_uses_project_scoped_readers():
     assert findings[0]["scanned_at"]
 
 
+def test_run_scan_keeps_findings_when_one_service_fails():
+    disks = SimpleNamespace(aggregated_list=lambda project: [
+        page(disks=[SimpleNamespace(name="idle", self_link="disk/idle", users=[], type="pd-balanced")])
+    ])
+    addresses = SimpleNamespace(aggregated_list=lambda project: (_ for _ in ()).throw(RuntimeError("permission denied")))
+    findings = run_scan("test-project", disk_client=disks, address_client=addresses)
+    assert any(item["resource_name"] == "idle" for item in findings)
+    assert findings.errors == ["External addresses: permission denied"]
+
+
 def test_run_scan_queries_idle_recommenders_for_discovered_zones():
     disks = SimpleNamespace(aggregated_list=lambda project: [page(disks=[])])
     addresses = SimpleNamespace(aggregated_list=lambda project: [])
@@ -99,6 +109,22 @@ def test_run_scan_queries_idle_recommenders_for_discovered_zones():
 def test_run_scan_requires_project():
     with pytest.raises(ValueError, match="GOOGLE_CLOUD_PROJECT"):
         run_scan("")
+
+
+def test_run_scans_continues_after_one_scope_fails(monkeypatch):
+    scanned = []
+
+    def fake_run_scan(scope):
+        scanned.append(scope)
+        if scope == "scope-a":
+            raise RuntimeError("not authorized")
+        return [{"scope": {"project_id": scope}}]
+
+    monkeypatch.setattr(scanner, "run_scan", fake_run_scan)
+    results = scanner.run_scans("scope-a,scope-b")
+    assert scanned == ["scope-a", "scope-b"]
+    assert len(results) == 1
+    assert results.errors == ["scope-a: not authorized"]
 
 
 def test_run_scans_runs_each_project_once(monkeypatch):

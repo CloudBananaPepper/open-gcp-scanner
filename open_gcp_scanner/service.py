@@ -37,13 +37,19 @@ def serve(scan, host="127.0.0.1", port=8000):
                 scan_id = db.execute("INSERT INTO scan_runs(status,started_at) VALUES('running',?)", (started,)).lastrowid
             try:
                 findings = scan()
+                errors = list(getattr(findings, "errors", []))
+                scan_status = "completed_with_errors" if errors else "completed"
                 stamp = datetime.now(timezone.utc).isoformat()
                 with connect() as db:
                     for item in findings:
                         values = (item.get("finding_key", item.get("resource_id", "unknown")), item.get("resource_id"), item.get("resource_name"), item.get("resource_type"), item.get("reason"), item.get("location"), item.get("estimated_monthly_savings"), json.dumps(item.get("evidence", {})), json.dumps(item.get("scope", {})), stamp, stamp, scan_id)
                         db.execute("""INSERT INTO findings(finding_key,resource_id,resource_name,resource_type,reason,location,estimated_monthly_savings,evidence,scope,first_seen_at,last_seen_at,last_scan_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(finding_key) DO UPDATE SET resource_id=excluded.resource_id,resource_name=excluded.resource_name,resource_type=excluded.resource_type,reason=excluded.reason,location=excluded.location,estimated_monthly_savings=excluded.estimated_monthly_savings,evidence=excluded.evidence,scope=excluded.scope,last_seen_at=excluded.last_seen_at,last_scan_id=excluded.last_scan_id""", values)
-                    db.execute("UPDATE scan_runs SET status='completed',findings_count=?,completed_at=? WHERE id=?", (len(findings), stamp, scan_id))
-                return {"scan_id": scan_id, "status": "completed", "findings_count": len(findings)}
+                    db.execute("UPDATE scan_runs SET status=?,findings_count=?,errors=?,completed_at=? WHERE id=?",
+                               (scan_status, len(findings), "\n".join(errors) or None, stamp, scan_id))
+                result = {"scan_id": scan_id, "status": scan_status, "findings_count": len(findings)}
+                if errors:
+                    result["errors"] = errors
+                return result
             except Exception as exc:
                 with connect() as db:
                     db.execute("UPDATE scan_runs SET status='failed',errors=?,completed_at=? WHERE id=?", (str(exc), datetime.now(timezone.utc).isoformat(), scan_id))
