@@ -1,6 +1,7 @@
 """Read-only Google Cloud resource inventory checks."""
 from __future__ import annotations
 import os
+import re
 from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable
 
@@ -137,6 +138,37 @@ def find_cost_recommendations(recommendations: Iterable[Any], location: str) -> 
     return findings
 
 
+def build_service_cost_query(export_table: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+        raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
+    return "".join([
+        "SELECT COALESCE(service.description, 'Unknown') AS service_name, currency, "
+        "SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS total_cost ",
+        "FROM ", chr(96), export_table, chr(96), " ",
+        "WHERE project.id = @project_id AND usage_start_time >= ",
+        "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY) ",
+        "GROUP BY service_name, currency ORDER BY total_cost DESC"])
+
+
+def find_service_costs(rows: Iterable[Any], project_id: str, export_table: str,
+                       period_days: int = 30) -> list[dict[str, Any]]:
+    findings = []
+    for row in rows:
+        service = row.get("service_name") if isinstance(row, dict) else row.service_name
+        currency = row.get("currency") if isinstance(row, dict) else row.currency
+        cost = row.get("total_cost") if isinstance(row, dict) else row.total_cost
+        service = service or "Unknown"
+        resource_id = f"{project_id}/services/{service}"
+        findings.append({"finding_key": f"gcp:service-cost:{project_id}:{service}:{currency or 'unknown'}",
+            "provider": "gcp", "resource_id": resource_id, "resource_name": str(service),
+            "resource_type": "ServiceCost", "reason": f"Actual Google Cloud cost over the last {period_days} days.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"cost": float(cost or 0), "currency": currency,
+                         "period_days": period_days, "billing_export_table": export_table},
+            "scope": {"project_id": project_id}})
+    return findings
+
+
 def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]]:
     findings = []
     for budget in budgets:
@@ -171,7 +203,8 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
 def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None,
              snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
              region_client: Any = None, storage_client: Any = None, bigquery_client: Any = None,
-             billing_client: Any = None, budget_client: Any = None) -> list[dict[str, Any]]:
+             billing_client: Any = None, budget_client: Any = None,
+             billing_export_table: str | None = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -269,6 +302,21 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 return []
             return find_budgets(budget_client.list_budgets(parent=billing_account), project_id)
         _collect(findings, errors, "Cloud Billing budgets", load_budgets)
+    export_table = billing_export_table or os.getenv("GOOGLE_BILLING_EXPORT_TABLE", "").strip()
+    if export_table:
+        def query_service_costs():
+            from google.cloud import bigquery
+            table = bigquery_client.get_table(export_table)
+            sql = build_service_cost_query(export_table)
+            config = bigquery.QueryJobConfig(
+                query_parameters=[bigquery.ScalarQueryParameter("project_id", "STRING", project_id)],
+                maximum_bytes_billed=10_000_000_000)
+            job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
+            return find_service_costs(job.result(), project_id, export_table)
+        if bigquery_client is None:
+            errors.append("Cloud Billing export costs: BigQuery client is unavailable.")
+        else:
+            _collect(findings, errors, "Cloud Billing export costs", query_service_costs)
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at

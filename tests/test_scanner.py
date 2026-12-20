@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -58,6 +58,24 @@ def test_find_cost_recommendations_only_include_active_recommendations():
     assert findings[0]["estimated_monthly_savings"] == 20
 
 
+def test_build_service_cost_query_validates_table_and_binds_project():
+    query = build_service_cost_query("billing-project.costs.gcp_billing_export_v1_123")
+    assert "billing-project.costs.gcp_billing_export_v1_123" in query
+    assert "project.id = @project_id" in query
+    assert "UNNEST(credits)" in query
+    with pytest.raises(ValueError):
+        build_service_cost_query("billing-project.costs;DROP_TABLE")
+
+
+def test_find_service_costs_includes_currency_and_period():
+    findings = find_service_costs([{"service_name": "Compute Engine", "currency": "USD", "total_cost": 72.25}],
+                                  "project-a", "billing-project.costs.export")
+    assert findings[0]["resource_type"] == "ServiceCost"
+    assert findings[0]["evidence"]["cost"] == 72.25
+    assert findings[0]["evidence"]["currency"] == "USD"
+    assert findings[0]["scope"] == {"project_id": "project-a"}
+
+
 def test_find_budgets_preserves_scope_filters_and_thresholds():
     budget = SimpleNamespace(name="billingAccounts/ABC/budgets/monthly", display_name="monthly",
         budget_filter=SimpleNamespace(projects=["projects/test-project"], services=["services/compute.googleapis.com"],
@@ -87,6 +105,30 @@ def test_run_scan_lists_budgets_for_project_billing_account():
     assert queried == {"name": "projects/test-project", "parent": "billingAccounts/ABC"}
     budget_finding = next(item for item in findings if item["resource_type"] == "CostBudget")
     assert budget_finding["scope"] == {"billing_account": "billingAccounts/ABC"}
+
+
+def test_run_scan_queries_configured_billing_export(monkeypatch):
+    import sys
+    from types import ModuleType
+    bigquery = ModuleType("google.cloud.bigquery")
+    bigquery.QueryJobConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    bigquery.ScalarQueryParameter = lambda *args: SimpleNamespace(args=args)
+    for name in ("google", "google.cloud"):
+        package = ModuleType(name)
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, name, package)
+    monkeypatch.setitem(sys.modules, "google.cloud.bigquery", bigquery)
+    captured = {}
+    client = SimpleNamespace(get_table=lambda name: SimpleNamespace(location="US"),
+        query=lambda sql, **kwargs: captured.update({"sql": sql, **kwargs}) or
+            SimpleNamespace(result=lambda: [{"service_name": "Compute Engine", "currency": "USD", "total_cost": 8}]))
+    findings = run_scan("project-a", disk_client=SimpleNamespace(aggregated_list=lambda **kwargs: []),
+        address_client=SimpleNamespace(aggregated_list=lambda **kwargs: []), bigquery_client=client,
+        billing_export_table="billing-project.costs.gcp_billing_export_v1_123")
+    assert "project.id = @project_id" in captured["sql"]
+    assert captured["location"] == "US"
+    assert captured["job_config"].maximum_bytes_billed == 10_000_000_000
+    assert any(item["resource_type"] == "ServiceCost" for item in findings)
 
 
 def test_run_scan_uses_project_scoped_readers():

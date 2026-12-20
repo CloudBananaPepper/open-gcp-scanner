@@ -1,6 +1,6 @@
 # Open GCP Scanner
 
-A read-only scanner using the official Google Cloud Compute, Storage, BigQuery, and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle and rightsized VMs, managed instance groups, disks, addresses, images, reservations, Cloud SQL instances, Cloud Run services, GKE clusters, Cloud Storage soft-delete costs, BigQuery partitioning/clustering opportunities, BigQuery slot commitment recommendations, and Cloud Billing budgets with project filters and alert thresholds. It shows normalized monthly savings when Google provides a cost projection. The scanner does not change resources; verify each finding before acting.
+A read-only scanner using the official Google Cloud Compute, Storage, BigQuery, and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle and rightsized VMs, managed instance groups, disks, addresses, images, reservations, Cloud SQL instances, Cloud Run services, GKE clusters, Cloud Storage soft-delete costs, BigQuery partitioning/clustering opportunities, BigQuery slot commitment recommendations, and Cloud Billing budgets with project filters and alert thresholds, and actual service cost from a configured BigQuery billing export. It shows normalized monthly savings when Google provides a cost projection. The scanner does not change resources; verify each finding before acting.
 
 ## Install
 
@@ -16,11 +16,12 @@ Uses Google Application Default Credentials. For local development run `gcloud a
 
 ```bash
 export GOOGLE_CLOUD_PROJECT="my-project-id"
+export GOOGLE_BILLING_EXPORT_TABLE="billing-project.billing_dataset.gcp_billing_export_v1_ACCOUNTID"
 open-gcp-scanner scan
 open-gcp-scanner scan --output json > findings.json
 ```
 
-Scan several projects in one run with `open-gcp-scanner scan --projects project-a,project-b`, or set `GOOGLE_CLOUD_PROJECTS`. Each finding records its project scope.
+Scan several projects in one run with `open-gcp-scanner scan --projects project-a,project-b`, or set `GOOGLE_CLOUD_PROJECTS`. Each finding records its project scope. Enable standard or detailed Cloud Billing export to BigQuery and grant the scanner BigQuery job and table read permissions in the export project; the cost query is capped at 10 GB processed per scan.
 
 ## API, scheduled scans, and finding history
 
