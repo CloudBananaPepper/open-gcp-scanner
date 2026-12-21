@@ -165,6 +165,45 @@ def build_commitment_coverage_query(export_table):
         "AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) GROUP BY currency"])
 
 
+def build_cud_utilization_query(export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+        raise ValueError("Invalid billing export table.")
+    return "".join(["SELECT currency, subscription.instance_id AS subscription_instance_id, ",
+        "COALESCE((SELECT label.value FROM UNNEST(labels) AS label WHERE label.key = 'goog-originating-service-id'), service.id) AS service_id, ",
+        "SUM(cost) AS commitment_cost, ",
+        "SUM(IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit WHERE credit.type = 'FEE_UTILIZATION_OFFSET'), 0)) AS fee_utilization_offset ",
+        "FROM ", chr(96), export_table, chr(96), " WHERE project.id = @project_id ",
+        "AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) ",
+        "AND sku.id IN UNNEST(@fee_sku_ids) GROUP BY currency, subscription_instance_id, service_id"])
+
+
+def find_cud_utilization(rows, project_id, export_table):
+    findings = []
+    for row in rows:
+        get = row.get if isinstance(row, dict) else lambda key: getattr(row, key, None)
+        cost = float(get("commitment_cost") or 0)
+        offset = float(get("fee_utilization_offset") or 0)
+        if cost <= 0:
+            continue
+        pct = abs(offset) / cost * 100
+        sub = get("subscription_instance_id") or "unknown"
+        service = get("service_id") or "unknown"
+        currency = get("currency") or "unknown"
+        findings.append({"finding_key": f"gcp:cud-utilization:{project_id}:{sub}:{service}:{currency}",
+            "provider": "gcp", "resource_id": f"{project_id}/commitments/{sub}/{service}",
+            "resource_name": f"Google Cloud committed use discount ({service})",
+            "resource_type": "CommitmentUtilization",
+            "reason": f"Committed-use discount utilization is {pct:.1f}% for the current month.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"commitment_type": "SpendBasedCUD", "subscription_instance_id": sub,
+                "service_id": service, "commitment_cost": round(cost, 6),
+                "fee_utilization_offset": round(offset, 6), "utilization_percent": round(pct, 2),
+                "currency": currency, "period": "current calendar month",
+                "utilization_basis": "absolute FEE_UTILIZATION_OFFSET / commitment fee",
+                "billing_export_table": export_table}, "scope": {"project_id": project_id}})
+    return findings
+
+
 def find_commitment_coverage(rows, project_id, export_table):
     findings = []
     for row in rows:
@@ -431,6 +470,20 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
                 return find_commitment_coverage(job.result(), project_id, export_table)
             _collect(findings, errors, "Cloud Billing commitment coverage", query_commitment_coverage)
+            fee_sku_ids = [value.strip() for value in os.getenv("GOOGLE_CUD_FEE_SKU_IDS", "").split(",") if value.strip()]
+            if fee_sku_ids:
+                def query_cud_utilization():
+                    from google.cloud import bigquery
+                    table = bigquery_client.get_table(export_table)
+                    sql = build_cud_utilization_query(export_table)
+                    config = bigquery.QueryJobConfig(
+                        query_parameters=[
+                            bigquery.ScalarQueryParameter("project_id", "STRING", project_id),
+                            bigquery.ArrayQueryParameter("fee_sku_ids", "STRING", fee_sku_ids)],
+                        maximum_bytes_billed=10_000_000_000)
+                    job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
+                    return find_cud_utilization(job.result(), project_id, export_table)
+                _collect(findings, errors, "Cloud Billing CUD utilization", query_cud_utilization)
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -149,12 +149,14 @@ def test_run_scan_queries_configured_billing_export(monkeypatch):
     bigquery = ModuleType("google.cloud.bigquery")
     bigquery.QueryJobConfig = lambda **kwargs: SimpleNamespace(**kwargs)
     bigquery.ScalarQueryParameter = lambda *args: SimpleNamespace(args=args)
+    bigquery.ArrayQueryParameter = lambda *args: SimpleNamespace(args=args)
     for name in ("google", "google.cloud"):
         package = ModuleType(name)
         package.__path__ = []
         monkeypatch.setitem(sys.modules, name, package)
     monkeypatch.setitem(sys.modules, "google.cloud.bigquery", bigquery)
     captured = {}
+    monkeypatch.setenv("GOOGLE_CUD_FEE_SKU_IDS", "fee-sku-1")
     def query(sql, **kwargs):
         captured.setdefault("queries", []).append((sql, kwargs))
         if "usage_date" in sql:
@@ -170,7 +172,8 @@ def test_run_scan_queries_configured_billing_export(monkeypatch):
     findings = run_scan("project-a", disk_client=SimpleNamespace(aggregated_list=lambda **kwargs: []),
         address_client=SimpleNamespace(aggregated_list=lambda **kwargs: []), bigquery_client=client,
         billing_export_table="billing-project.costs.gcp_billing_export_v1_123")
-    assert len(captured["queries"]) == 4
+    assert len(captured["queries"]) == 5
+    assert any("sku.id IN UNNEST(@fee_sku_ids)" in sql for sql, _ in captured["queries"])
     assert all("project.id = @project_id" in sql for sql, _ in captured["queries"])
     assert all(kwargs["location"] == "US" for _, kwargs in captured["queries"])
     assert all(kwargs["job_config"].maximum_bytes_billed == 10_000_000_000 for _, kwargs in captured["queries"])
@@ -178,6 +181,18 @@ def test_run_scan_queries_configured_billing_export(monkeypatch):
     coverage = next(item for item in findings if item["resource_type"] == "CommitmentCoverage")
     assert coverage["evidence"]["covered_spend_percent"] == 25
     assert not findings.errors
+
+
+def test_cud_utilization_uses_fee_offset_and_configured_skus():
+    sql = build_cud_utilization_query("billing-project.costs.export")
+    assert "sku.id IN UNNEST(@fee_sku_ids)" in sql
+    assert "FEE_UTILIZATION_OFFSET" in sql
+    row = {"currency": "USD", "subscription_instance_id": "sub",
+        "service_id": "compute.googleapis.com", "commitment_cost": 100,
+        "fee_utilization_offset": -72}
+    finding = find_cud_utilization([row], "project-a", "billing-project.costs.export")[0]
+    assert finding["resource_type"] == "CommitmentUtilization"
+    assert finding["evidence"]["utilization_percent"] == 72
 
 
 def test_run_scan_uses_project_scoped_readers():
