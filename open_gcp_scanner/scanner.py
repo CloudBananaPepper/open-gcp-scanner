@@ -156,6 +156,48 @@ def build_monthly_forecast_query(export_table: str) -> str:
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
     return "".join(["SELECT currency, SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS actual_cost FROM ", chr(96), export_table, chr(96), " WHERE project.id = @project_id AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) AND usage_start_time < TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), DAY) GROUP BY currency"])
 
+def build_cost_anomaly_query(export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+        raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
+    return "".join(["SELECT DATE(usage_start_time) AS usage_date, COALESCE(service.description, 'Unknown') AS service_name, currency, ",
+        "SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS total_cost FROM ",
+        chr(96), export_table, chr(96), " WHERE project.id = @project_id ",
+        "AND DATE(usage_start_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL 35 DAY) ",
+        "AND DATE(usage_start_time) < CURRENT_DATE() GROUP BY usage_date, service_name, currency"])
+
+
+def find_cost_anomalies(rows, project_id, export_table, today=None, minimum_impact=10.0):
+    today = today or datetime.now(timezone.utc).date()
+    daily = {}
+    for row in rows:
+        get = row.get if isinstance(row, dict) else lambda key: getattr(row, key)
+        raw = get("usage_date")
+        day = raw.date() if hasattr(raw, "date") else raw
+        if isinstance(day, str):
+            day = datetime.strptime(day[:10], "%Y-%m-%d").date()
+        key = (str(get("service_name") or "Unknown"), str(get("currency") or "unknown"), day)
+        daily[key] = daily.get(key, 0.0) + float(get("total_cost") or 0)
+    latest = today - timedelta(days=1)
+    findings = []
+    for service, currency in {(a, b) for a, b, _ in daily}:
+        dates = [latest - timedelta(days=7 * week) for week in range(1, 5)]
+        current = daily.get((service, currency, latest), 0.0)
+        baseline = sum(daily.get((service, currency, day), 0.0) for day in dates) / 4
+        impact = current - baseline
+        if impact <= minimum_impact or (baseline > 0 and current < baseline * 2):
+            continue
+        findings.append({"finding_key": f"gcp:cost-anomaly:{project_id}:{latest}:{service}:{currency}",
+            "provider": "gcp", "resource_id": f"{project_id}/cost-anomalies/{latest}/{service}",
+            "resource_name": service, "resource_type": "Cost_Anomaly",
+            "reason": f"Completed-day cost {current:.2f} {currency} exceeded twice its four-week same-weekday baseline {baseline:.2f} {currency}.",
+            "location": None, "estimated_monthly_savings": round(impact, 2),
+            "evidence": {"daily_cost": round(current, 2), "baseline_cost": round(baseline, 2),
+                "impact": round(impact, 2), "currency": currency, "analysis_date": latest.isoformat(),
+                "source": "Google Cloud Billing export daily cost query", "billing_export_table": export_table},
+            "scope": {"project_id": project_id}})
+    return findings
+
+
 def find_monthly_cost_forecasts(rows, project_id, export_table, today=None):
     today = today or datetime.now(timezone.utc).date()
     elapsed = today.day - 1
@@ -345,6 +387,14 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
                 return find_monthly_cost_forecasts(job.result(), project_id, export_table)
             _collect(findings, errors, "Cloud Billing monthly run-rate forecast", query_monthly_forecast)
+            def query_cost_anomalies():
+                from google.cloud import bigquery
+                table = bigquery_client.get_table(export_table)
+                sql = build_cost_anomaly_query(export_table)
+                config = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter("project_id", "STRING", project_id)], maximum_bytes_billed=10_000_000_000)
+                job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
+                return find_cost_anomalies(job.result(), project_id, export_table)
+            _collect(findings, errors, "Cloud Billing cost anomalies", query_cost_anomalies)
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at

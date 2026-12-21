@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -85,6 +85,24 @@ def test_find_monthly_cost_forecasts_uses_completed_days_and_month_length():
     assert findings[0]["evidence"]["completed_days_observed"] == 10
     assert find_monthly_cost_forecasts([], "project-a", "table", today=datetime(2026, 12, 1).date()) == []
 
+def test_cost_anomaly_query_validates_export_table():
+    query = build_cost_anomaly_query("billing-project.costs.export")
+    assert "usage_date" in query
+    assert "project.id = @project_id" in query
+    with pytest.raises(ValueError):
+        build_cost_anomaly_query("billing-project.costs;DROP")
+
+
+def test_find_cost_anomalies_compares_yesterday_to_prior_same_weekdays():
+    days = ["2026-12-14", "2026-12-07", "2026-11-30", "2026-11-23"]
+    rows = [{"usage_date": day, "service_name": "Compute", "currency": "USD", "total_cost": 20} for day in days]
+    rows.append({"usage_date": "2026-12-21", "service_name": "Compute", "currency": "USD", "total_cost": 100})
+    findings = find_cost_anomalies(rows, "project-a", "billing-project.costs.export", today=datetime(2026, 12, 22).date())
+    assert len(findings) == 1
+    assert findings[0]["resource_type"] == "Cost_Anomaly"
+    assert findings[0]["evidence"]["impact"] == 80
+
+
 def test_find_service_costs_includes_currency_and_period():
     findings = find_service_costs([{"service_name": "Compute Engine", "currency": "USD", "total_cost": 72.25}],
                                   "project-a", "billing-project.costs.export")
@@ -137,16 +155,25 @@ def test_run_scan_queries_configured_billing_export(monkeypatch):
         monkeypatch.setitem(sys.modules, name, package)
     monkeypatch.setitem(sys.modules, "google.cloud.bigquery", bigquery)
     captured = {}
-    client = SimpleNamespace(get_table=lambda name: SimpleNamespace(location="US"),
-        query=lambda sql, **kwargs: captured.update({"sql": sql, **kwargs}) or
-            SimpleNamespace(result=lambda: [{"service_name": "Compute Engine", "currency": "USD", "total_cost": 8}]))
+    def query(sql, **kwargs):
+        captured.setdefault("queries", []).append((sql, kwargs))
+        if "usage_date" in sql:
+            rows = []
+        elif "actual_cost" in sql:
+            rows = [{"currency": "USD", "actual_cost": 8}]
+        else:
+            rows = [{"service_name": "Compute Engine", "currency": "USD", "total_cost": 8}]
+        return SimpleNamespace(result=lambda: rows)
+    client = SimpleNamespace(get_table=lambda name: SimpleNamespace(location="US"), query=query)
     findings = run_scan("project-a", disk_client=SimpleNamespace(aggregated_list=lambda **kwargs: []),
         address_client=SimpleNamespace(aggregated_list=lambda **kwargs: []), bigquery_client=client,
         billing_export_table="billing-project.costs.gcp_billing_export_v1_123")
-    assert "project.id = @project_id" in captured["sql"]
-    assert captured["location"] == "US"
-    assert captured["job_config"].maximum_bytes_billed == 10_000_000_000
+    assert len(captured["queries"]) == 3
+    assert all("project.id = @project_id" in sql for sql, _ in captured["queries"])
+    assert all(kwargs["location"] == "US" for _, kwargs in captured["queries"])
+    assert all(kwargs["job_config"].maximum_bytes_billed == 10_000_000_000 for _, kwargs in captured["queries"])
     assert any(item["resource_type"] == "ServiceCost" for item in findings)
+    assert not findings.errors
 
 
 def test_run_scan_uses_project_scoped_readers():
