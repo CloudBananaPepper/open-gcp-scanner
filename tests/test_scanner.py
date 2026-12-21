@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -157,6 +157,8 @@ def test_run_scan_queries_configured_billing_export(monkeypatch):
     monkeypatch.setitem(sys.modules, "google.cloud.bigquery", bigquery)
     captured = {}
     monkeypatch.setenv("GOOGLE_CUD_FEE_SKU_IDS", "fee-sku-1")
+    monkeypatch.setenv("GOOGLE_CUD_LEGACY_FEE_REGEX", "Commitment - dollar based v1: GCE")
+    monkeypatch.setenv("GOOGLE_CUD_LEGACY_CREDIT_REGEX", "GCE Commitments")
     def query(sql, **kwargs):
         captured.setdefault("queries", []).append((sql, kwargs))
         if "usage_date" in sql:
@@ -172,8 +174,9 @@ def test_run_scan_queries_configured_billing_export(monkeypatch):
     findings = run_scan("project-a", disk_client=SimpleNamespace(aggregated_list=lambda **kwargs: []),
         address_client=SimpleNamespace(aggregated_list=lambda **kwargs: []), bigquery_client=client,
         billing_export_table="billing-project.costs.gcp_billing_export_v1_123")
-    assert len(captured["queries"]) == 5
+    assert len(captured["queries"]) == 6
     assert any("sku.id IN UNNEST(@fee_sku_ids)" in sql for sql, _ in captured["queries"])
+    assert any("REGEXP_CONTAINS(sku.description, @fee_regex)" in sql for sql, _ in captured["queries"])
     assert all("project.id = @project_id" in sql for sql, _ in captured["queries"])
     assert all(kwargs["location"] == "US" for _, kwargs in captured["queries"])
     assert all(kwargs["job_config"].maximum_bytes_billed == 10_000_000_000 for _, kwargs in captured["queries"])
@@ -193,6 +196,17 @@ def test_cud_utilization_uses_fee_offset_and_configured_skus():
     finding = find_cud_utilization([row], "project-a", "billing-project.costs.export")[0]
     assert finding["resource_type"] == "CommitmentUtilization"
     assert finding["evidence"]["utilization_percent"] == 72
+
+
+def test_legacy_cud_utilization_uses_google_formula():
+    sql = build_legacy_cud_utilization_query("billing-project.costs.export")
+    assert "usage.amount_in_pricing_units / 100" in sql
+    assert "credit.amount / currency_conversion_rate" in sql
+    finding = find_legacy_cud_utilization([{"currency": "USD", "invoice_month": "202612",
+        "commitment_amount": 100, "utilized_amount": 75}], "project-a",
+        "billing-project.costs.export")[0]
+    assert finding["resource_type"] == "CommitmentUtilization"
+    assert finding["evidence"]["utilization_percent"] == 75
 
 
 def test_run_scan_uses_project_scoped_readers():

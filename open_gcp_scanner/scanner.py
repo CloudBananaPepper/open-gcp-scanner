@@ -177,6 +177,24 @@ def build_cud_utilization_query(export_table):
         "AND sku.id IN UNNEST(@fee_sku_ids) GROUP BY currency, subscription_instance_id, service_id"])
 
 
+def build_legacy_cud_utilization_query(export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+        raise ValueError("Invalid billing export table.")
+    return "".join(["WITH fee AS (SELECT currency, invoice.month AS invoice_month, ",
+        "SUM(usage.amount_in_pricing_units / 100) AS commitment_amount FROM ",
+        chr(96), export_table, chr(96), " WHERE project.id = @project_id ",
+        "AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) ",
+        "AND REGEXP_CONTAINS(sku.description, @fee_regex) GROUP BY currency, invoice_month), ",
+        "credit AS (SELECT currency, invoice.month AS invoice_month, ",
+        "ABS(SUM(credit.amount / currency_conversion_rate)) AS utilized_amount FROM ",
+        chr(96), export_table, chr(96), ", UNNEST(credits) AS credit ",
+        "WHERE project.id = @project_id AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) ",
+        "AND credit.type = @credit_type AND REGEXP_CONTAINS(credit.full_name, @credit_regex) ",
+        "GROUP BY currency, invoice_month) SELECT fee.currency, fee.invoice_month, ",
+        "fee.commitment_amount, IFNULL(credit.utilized_amount, 0) AS utilized_amount ",
+        "FROM fee LEFT JOIN credit USING (currency, invoice_month)"])
+
+
 def find_cud_utilization(rows, project_id, export_table):
     findings = []
     for row in rows:
@@ -200,6 +218,31 @@ def find_cud_utilization(rows, project_id, export_table):
                 "fee_utilization_offset": round(offset, 6), "utilization_percent": round(pct, 2),
                 "currency": currency, "period": "current calendar month",
                 "utilization_basis": "absolute FEE_UTILIZATION_OFFSET / commitment fee",
+                "billing_export_table": export_table}, "scope": {"project_id": project_id}})
+    return findings
+
+
+def find_legacy_cud_utilization(rows, project_id, export_table):
+    findings = []
+    for row in rows:
+        get = row.get if isinstance(row, dict) else lambda key: getattr(row, key, None)
+        commitment = float(get("commitment_amount") or 0)
+        utilized = float(get("utilized_amount") or 0)
+        if commitment <= 0:
+            continue
+        percent = utilized / commitment * 100
+        currency = get("currency") or "unknown"
+        month = get("invoice_month") or "current"
+        findings.append({"finding_key": f"gcp:cud-utilization-legacy:{project_id}:{month}:{currency}",
+            "provider": "gcp", "resource_id": f"{project_id}/commitments/legacy-spend-based/{month}",
+            "resource_name": "Google Cloud legacy spend-based CUD",
+            "resource_type": "CommitmentUtilization",
+            "reason": f"Legacy spend-based CUD utilization is {percent:.1f}% for the current month.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"commitment_type": "LegacySpendBasedCUD",
+                "commitment_amount": round(commitment, 6), "utilized_amount": round(utilized, 6),
+                "utilization_percent": round(percent, 2), "currency": currency,
+                "invoice_month": month, "utilization_basis": "utilized commitment / total commitment",
                 "billing_export_table": export_table}, "scope": {"project_id": project_id}})
     return findings
 
@@ -484,6 +527,23 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                     job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
                     return find_cud_utilization(job.result(), project_id, export_table)
                 _collect(findings, errors, "Cloud Billing CUD utilization", query_cud_utilization)
+            legacy_fee_regex = os.getenv("GOOGLE_CUD_LEGACY_FEE_REGEX", "").strip()
+            legacy_credit_regex = os.getenv("GOOGLE_CUD_LEGACY_CREDIT_REGEX", "").strip()
+            if legacy_fee_regex and legacy_credit_regex:
+                def query_legacy_cud_utilization():
+                    from google.cloud import bigquery
+                    table = bigquery_client.get_table(export_table)
+                    sql = build_legacy_cud_utilization_query(export_table)
+                    config = bigquery.QueryJobConfig(query_parameters=[
+                        bigquery.ScalarQueryParameter("project_id", "STRING", project_id),
+                        bigquery.ScalarQueryParameter("fee_regex", "STRING", legacy_fee_regex),
+                        bigquery.ScalarQueryParameter("credit_regex", "STRING", legacy_credit_regex),
+                        bigquery.ScalarQueryParameter("credit_type", "STRING",
+                            os.getenv("GOOGLE_CUD_LEGACY_CREDIT_TYPE", "COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE"))],
+                        maximum_bytes_billed=10_000_000_000)
+                    job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
+                    return find_legacy_cud_utilization(job.result(), project_id, export_table)
+                _collect(findings, errors, "Cloud Billing legacy CUD utilization", query_legacy_cud_utilization)
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
