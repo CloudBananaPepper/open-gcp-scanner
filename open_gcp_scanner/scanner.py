@@ -1,5 +1,6 @@
 """Read-only Google Cloud resource inventory checks."""
 from __future__ import annotations
+import calendar
 import os
 import re
 from datetime import datetime, timezone, timedelta
@@ -149,6 +150,24 @@ def build_service_cost_query(export_table: str) -> str:
         "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY) ",
         "GROUP BY service_name, currency ORDER BY total_cost DESC"])
 
+
+def build_monthly_forecast_query(export_table: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+        raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
+    return "".join(["SELECT currency, SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS actual_cost FROM ", chr(96), export_table, chr(96), " WHERE project.id = @project_id AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) AND usage_start_time < TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), DAY) GROUP BY currency"])
+
+def find_monthly_cost_forecasts(rows, project_id, export_table, today=None):
+    today = today or datetime.now(timezone.utc).date()
+    elapsed = today.day - 1
+    if elapsed < 1: return []
+    days = calendar.monthrange(today.year, today.month)[1]
+    findings = []
+    for row in rows:
+        currency = row.get("currency") if isinstance(row, dict) else row.currency
+        cost = row.get("actual_cost") if isinstance(row, dict) else row.actual_cost
+        actual = float(cost or 0)
+        findings.append({"finding_key": f"gcp:cost-forecast:{project_id}:{today:%Y-%m}:{currency or "unknown"}", "provider": "gcp", "resource_id": f"{project_id}/forecast/{today:%Y-%m}", "resource_name": "Google Cloud monthly run-rate forecast", "resource_type": "CostForecast", "reason": "Estimated month-end cost extrapolated from completed days.", "location": None, "estimated_monthly_savings": None, "evidence": {"actual_cost_to_date": round(actual, 2), "projected_month_total": round(actual / elapsed * days, 2), "currency": currency, "forecast_basis": "linear_run_rate", "completed_days_observed": elapsed, "days_in_month": days, "actuals_through": today.replace(day=today.day - 1).isoformat(), "billing_export_table": export_table}, "scope": {"project_id": project_id}})
+    return findings
 
 def find_service_costs(rows: Iterable[Any], project_id: str, export_table: str,
                        period_days: int = 30) -> list[dict[str, Any]]:
@@ -317,6 +336,15 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             errors.append("Cloud Billing export costs: BigQuery client is unavailable.")
         else:
             _collect(findings, errors, "Cloud Billing export costs", query_service_costs)
+            def query_monthly_forecast():
+                if datetime.now(timezone.utc).day < 2: return []
+                from google.cloud import bigquery
+                table = bigquery_client.get_table(export_table)
+                sql = build_monthly_forecast_query(export_table)
+                config = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter("project_id", "STRING", project_id)], maximum_bytes_billed=10_000_000_000)
+                job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
+                return find_monthly_cost_forecasts(job.result(), project_id, export_table)
+            _collect(findings, errors, "Cloud Billing monthly run-rate forecast", query_monthly_forecast)
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at

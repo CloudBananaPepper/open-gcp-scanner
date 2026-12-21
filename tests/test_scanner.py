@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -66,6 +66,24 @@ def test_build_service_cost_query_validates_table_and_binds_project():
     with pytest.raises(ValueError):
         build_service_cost_query("billing-project.costs;DROP_TABLE")
 
+
+
+def test_monthly_forecast_query_validates_export_table():
+    query = build_monthly_forecast_query("billing-project.costs.export")
+    assert "project.id = @project_id" in query
+    assert "TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), DAY)" in query
+    with pytest.raises(ValueError):
+        build_monthly_forecast_query("billing-project.costs;DROP")
+
+
+def test_find_monthly_cost_forecasts_uses_completed_days_and_month_length():
+    findings = find_monthly_cost_forecasts([{"currency": "USD", "actual_cost": 120}], "project-a",
+        "billing-project.costs.export", today=datetime(2026, 12, 11).date())
+    assert findings[0]["resource_type"] == "CostForecast"
+    assert findings[0]["evidence"]["projected_month_total"] == 372
+    assert findings[0]["evidence"]["forecast_basis"] == "linear_run_rate"
+    assert findings[0]["evidence"]["completed_days_observed"] == 10
+    assert find_monthly_cost_forecasts([], "project-a", "table", today=datetime(2026, 12, 1).date()) == []
 
 def test_find_service_costs_includes_currency_and_period():
     findings = find_service_costs([{"service_name": "Compute Engine", "currency": "USD", "total_cost": 72.25}],
