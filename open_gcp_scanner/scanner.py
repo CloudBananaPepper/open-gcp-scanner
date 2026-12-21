@@ -107,6 +107,35 @@ def find_stale_snapshots(snapshots: Iterable[Any], *, older_than_days: int = 90,
     return findings
 
 
+def find_resource_commitments(commitments, project_id, region):
+    findings = []
+    for commitment in commitments:
+        name = getattr(commitment, "name", None) or "unknown"
+        status = getattr(commitment, "status", None)
+        status = getattr(status, "name", status)
+        resources = []
+        for resource in getattr(commitment, "resources", None) or []:
+            amount = getattr(resource, "amount", None)
+            try:
+                amount = int(amount) if amount is not None else None
+            except (TypeError, ValueError):
+                pass
+            kind = getattr(resource, "type", None)
+            resources.append({"type": getattr(kind, "name", kind), "amount": amount,
+                "accelerator_type": getattr(resource, "accelerator_type", None)})
+        findings.append({"finding_key": f"gcp:resource-commitment:{project_id}:{region}:{name}",
+            "provider": "gcp", "resource_id": f"projects/{project_id}/regions/{region}/commitments/{name}",
+            "resource_name": name, "resource_type": "ResourceCommitment",
+            "reason": f"Compute Engine resource commitment is {str(status or 'unknown').lower()} in {region}.",
+            "location": region, "estimated_monthly_savings": None,
+            "evidence": {"commitment_type": "ResourceBased", "status": status,
+                "plan": getattr(commitment, "plan", None), "category": getattr(commitment, "category", None),
+                "start_timestamp": getattr(commitment, "start_timestamp", None),
+                "end_timestamp": getattr(commitment, "end_timestamp", None), "resources": resources},
+            "scope": {"project_id": project_id, "region": region}})
+    return findings
+
+
 def find_cost_recommendations(recommendations: Iterable[Any], location: str) -> list[dict[str, Any]]:
     findings = []
     for recommendation in recommendations:
@@ -373,7 +402,8 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
 
 def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None,
              snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
-             region_client: Any = None, storage_client: Any = None, bigquery_client: Any = None,
+             region_client: Any = None, commitments_client: Any = None,
+             storage_client: Any = None, bigquery_client: Any = None,
              billing_client: Any = None, budget_client: Any = None,
              billing_export_table: str | None = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
@@ -387,6 +417,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
         instance_client = instance_client or compute_v1.InstancesClient()
         region_client = region_client or compute_v1.RegionsClient()
+        commitments_client = commitments_client or compute_v1.RegionCommitmentsClient()
         from google.cloud import recommender_v1
         recommender_client = recommender_client or recommender_v1.RecommenderClient()
         from google.cloud import storage
@@ -465,6 +496,11 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 _collect(findings, errors, f"{recommender_id} ({location})",
                          lambda: find_cost_recommendations(
                              recommender_client.list_recommendations(parent=parent), location))
+        if commitments_client is not None:
+            for region in regions:
+                _collect(findings, errors, f"Compute resource commitments ({region})",
+                    lambda region=region: find_resource_commitments(
+                        commitments_client.list(project=project_id, region=region), project_id, region))
     if billing_client is not None and budget_client is not None:
         def load_budgets():
             info = billing_client.get_project_billing_info(name=f"projects/{project_id}")

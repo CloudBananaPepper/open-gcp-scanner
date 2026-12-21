@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, run_scan
 
 
 def page(**resources):
@@ -227,6 +227,16 @@ def test_run_scan_keeps_findings_when_one_service_fails():
     assert findings.errors == ["External addresses: permission denied"]
 
 
+def test_find_resource_commitments_reports_regional_amounts():
+    item = SimpleNamespace(name="res-1", status="ACTIVE", plan="TWELVE_MONTH",
+        category="MICRO", start_timestamp=None, end_timestamp=None,
+        resources=[SimpleNamespace(type="VCPU", amount="8", accelerator_type=None)])
+    finding = find_resource_commitments([item], "project-a", "us-central1")[0]
+    assert finding["resource_type"] == "ResourceCommitment"
+    assert finding["evidence"]["resources"][0]["amount"] == 8
+    assert finding["scope"] == {"project_id": "project-a", "region": "us-central1"}
+
+
 def test_run_scan_queries_idle_recommenders_for_discovered_zones():
     disks = SimpleNamespace(aggregated_list=lambda project: [page(disks=[])])
     addresses = SimpleNamespace(aggregated_list=lambda project: [])
@@ -240,9 +250,12 @@ def test_run_scan_queries_idle_recommenders_for_discovered_zones():
     regions = SimpleNamespace(list=lambda project: [SimpleNamespace(name="us-central1")])
     queried = []
     recommender = SimpleNamespace(list_recommendations=lambda parent: queried.append(parent) or [])
+    commitment_queries = []
+    commitments = SimpleNamespace(list=lambda **kwargs: commitment_queries.append(kwargs) or [])
     run_scan("test-project", disk_client=disks, address_client=addresses, snapshot_client=snapshots,
              instance_client=instances, recommender_client=recommender, storage_client=storage,
-             bigquery_client=bigquery, region_client=regions)
+             bigquery_client=bigquery, region_client=regions, commitments_client=commitments)
+    assert commitment_queries == [{"project": "test-project", "region": "us-central1"}]
     assert any("google.compute.instance.IdleResourceRecommender" in parent for parent in queried)
     assert any("google.compute.instance.MachineTypeRecommender" in parent for parent in queried)
     assert any("google.compute.instanceGroupManager.MachineTypeRecommender" in parent for parent in queried)
