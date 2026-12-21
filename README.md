@@ -1,6 +1,6 @@
 # Open GCP Scanner
 
-A read-only scanner using the official Google Cloud Compute, Storage, BigQuery, and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle and rightsized VMs, managed instance groups, disks, addresses, images, reservations, Cloud SQL instances, Cloud Run services, GKE clusters, Cloud Storage soft-delete costs, BigQuery partitioning/clustering opportunities, BigQuery slot commitment recommendations, and Cloud Billing budgets with project filters and alert thresholds, actual service cost, a month-end linear run-rate estimate, and daily cost anomaly findings from a configured BigQuery billing export. The GCP estimate extrapolates from completed days in the current month; it is not a native provider forecast. It shows normalized monthly savings when Google provides a cost projection. The scanner does not change resources; verify each finding before acting.
+A read-only scanner using the official Google Cloud Compute, Storage, BigQuery, and Recommender SDKs for Python. It finds unattached persistent disks, unused reserved external addresses, orphaned and old snapshots, and active recommendations for idle and rightsized VMs, managed instance groups, disks, addresses, images, reservations, Cloud SQL instances, Cloud Run services, GKE clusters, Cloud Storage soft-delete costs, BigQuery partitioning/clustering opportunities, BigQuery slot commitment recommendations, and Cloud Billing budgets with project filters and alert thresholds, actual service cost, a month-end linear run-rate estimate, daily cost anomaly findings and current-month committed-use discounted-spend coverage from a configured BigQuery billing export. Coverage is the billed cost using a non-default consumption model divided by total billed cost; it is not commitment utilization. The GCP estimate extrapolates from completed days in the current month; it is not a native provider forecast. It shows normalized monthly savings when Google provides a cost projection. The scanner does not change resources; verify each finding before acting.
 
 ## Install
 
@@ -21,7 +21,7 @@ open-gcp-scanner scan
 open-gcp-scanner scan --output json > findings.json
 ```
 
-Scan several projects in one run with `open-gcp-scanner scan --projects project-a,project-b`, or set `GOOGLE_CLOUD_PROJECTS`. Each finding records its project scope. Enable standard or detailed Cloud Billing export to BigQuery and grant the scanner BigQuery job and table read permissions in the export project; the cost query is capped at 10 GB processed per scan.
+Scan several projects in one run with `open-gcp-scanner scan --projects project-a,project-b`, or set `GOOGLE_CLOUD_PROJECTS`. Each finding records its project scope. Enable standard or detailed Cloud Billing export to BigQuery and grant the scanner BigQuery job and table read permissions in the export project; each billing-export query is capped at 10 GB processed. Commitment coverage requires the export to include `consumption_model` fields; legacy export schemas without those fields cannot provide this metric.
 
 ## API, scheduled scans, and finding history
 

@@ -161,6 +161,8 @@ def test_run_scan_queries_configured_billing_export(monkeypatch):
             rows = []
         elif "actual_cost" in sql:
             rows = [{"currency": "USD", "actual_cost": 8}]
+        elif "covered_cost" in sql:
+            rows = [{"currency": "USD", "total_cost": 100, "covered_cost": 25}]
         else:
             rows = [{"service_name": "Compute Engine", "currency": "USD", "total_cost": 8}]
         return SimpleNamespace(result=lambda: rows)
@@ -168,11 +170,13 @@ def test_run_scan_queries_configured_billing_export(monkeypatch):
     findings = run_scan("project-a", disk_client=SimpleNamespace(aggregated_list=lambda **kwargs: []),
         address_client=SimpleNamespace(aggregated_list=lambda **kwargs: []), bigquery_client=client,
         billing_export_table="billing-project.costs.gcp_billing_export_v1_123")
-    assert len(captured["queries"]) == 3
+    assert len(captured["queries"]) == 4
     assert all("project.id = @project_id" in sql for sql, _ in captured["queries"])
     assert all(kwargs["location"] == "US" for _, kwargs in captured["queries"])
     assert all(kwargs["job_config"].maximum_bytes_billed == 10_000_000_000 for _, kwargs in captured["queries"])
     assert any(item["resource_type"] == "ServiceCost" for item in findings)
+    coverage = next(item for item in findings if item["resource_type"] == "CommitmentCoverage")
+    assert coverage["evidence"]["covered_spend_percent"] == 25
     assert not findings.errors
 
 

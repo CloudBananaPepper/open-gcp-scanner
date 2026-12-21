@@ -156,6 +156,34 @@ def build_monthly_forecast_query(export_table: str) -> str:
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
     return "".join(["SELECT currency, SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS actual_cost FROM ", chr(96), export_table, chr(96), " WHERE project.id = @project_id AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) AND usage_start_time < TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), DAY) GROUP BY currency"])
 
+def build_commitment_coverage_query(export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+        raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
+    return "".join(["SELECT currency, SUM(cost) AS total_cost, ",
+        "SUM(IF(consumption_model.id IS NOT NULL AND consumption_model.description != 'Default', cost, 0)) AS covered_cost FROM ",
+        chr(96), export_table, chr(96), " WHERE project.id = @project_id ",
+        "AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) GROUP BY currency"])
+
+
+def find_commitment_coverage(rows, project_id, export_table):
+    findings = []
+    for row in rows:
+        currency = row.get("currency") if isinstance(row, dict) else row.currency
+        total = float((row.get("total_cost") if isinstance(row, dict) else row.total_cost) or 0)
+        covered = float((row.get("covered_cost") if isinstance(row, dict) else row.covered_cost) or 0)
+        percent = covered / total * 100 if total > 0 else 0
+        findings.append({"finding_key": f"gcp:commitment-coverage:{project_id}:{currency or 'unknown'}",
+            "provider": "gcp", "resource_id": f"{project_id}/commitment-coverage",
+            "resource_name": "GCP committed-use discounted spend", "resource_type": "CommitmentCoverage",
+            "reason": f"{percent:.1f}% of current-month billed cost used a non-default consumption model.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"total_cost": round(total, 2), "covered_cost": round(covered, 2),
+                "covered_spend_percent": round(percent, 2), "currency": currency,
+                "period": "current calendar month", "coverage_basis": "non-default consumption model",
+                "billing_export_table": export_table}, "scope": {"project_id": project_id}})
+    return findings
+
+
 def build_cost_anomaly_query(export_table):
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
@@ -395,6 +423,14 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
                 return find_cost_anomalies(job.result(), project_id, export_table)
             _collect(findings, errors, "Cloud Billing cost anomalies", query_cost_anomalies)
+            def query_commitment_coverage():
+                from google.cloud import bigquery
+                table = bigquery_client.get_table(export_table)
+                sql = build_commitment_coverage_query(export_table)
+                config = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter("project_id", "STRING", project_id)], maximum_bytes_billed=10_000_000_000)
+                job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
+                return find_commitment_coverage(job.result(), project_id, export_table)
+            _collect(findings, errors, "Cloud Billing commitment coverage", query_commitment_coverage)
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
