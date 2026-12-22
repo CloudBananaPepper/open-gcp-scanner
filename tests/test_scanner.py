@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, run_scan
 
 
 def page(**resources):
@@ -338,3 +338,13 @@ def test_idle_pubsub_requires_zero_activity_metrics():
     assert {item["resource_type"] for item in findings} == {"PubSubTopic", "PubSubSubscription"}
     empty = SimpleNamespace(list_time_series=lambda **kwargs: [])
     assert find_idle_pubsub_resources([topic], [subscription], empty, "p") == []
+
+
+def test_idle_network_resources_require_complete_zero_metrics():
+    rule = SimpleNamespace(id=123, name="lb1", self_link="projects/p/global/forwardingRules/lb1", region=None)
+    router = SimpleNamespace(id=456, name="router1", self_link="projects/p/regions/us-central1/routers/router1", region="us-central1", nats=[SimpleNamespace(name="nat1")])
+    class Metrics:
+        def list_time_series(self, request):
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
+    findings = find_idle_network_resources([rule], [router], Metrics(), "p", 7, datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert {item["resource_type"] for item in findings} == {"LoadBalancer", "NatGateway"}

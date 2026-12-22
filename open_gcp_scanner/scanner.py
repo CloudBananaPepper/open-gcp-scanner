@@ -429,6 +429,35 @@ def find_idle_pubsub_resources(topics, subscriptions, monitoring_client, project
     return findings
 
 
+
+def find_idle_network_resources(forwarding_rules, routers, monitoring_client, project_id, lookback_days=7, now=None):
+    now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
+    findings=[]
+    def values(metric_type, extra_filter):
+        query=f'metric.type = "{metric_type}" AND {extra_filter}'
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+        return [int(point.value.int64_value) for ts in series for point in (getattr(ts,'points',None) or []) if getattr(getattr(point,'value',None),'int64_value',None) is not None]
+    for rule in forwarding_rules:
+        name=str(getattr(rule,'name','') or ''); rid=str(getattr(rule,'id','') or '')
+        if not name or not rid: continue
+        points=values('loadbalancing.googleapis.com/application_lb/request_count',f'resource.type = "gce_forwarding_rule" AND resource.labels.forwarding_rule_id = "{rid}"')
+        if points and all(v==0 for v in points):
+            resource=getattr(rule,'self_link',None) or name
+            findings.append({'finding_key':f'gcp:idle-load-balancer:{resource}','provider':'gcp','resource_id':resource,'resource_name':name,'resource_type':'LoadBalancer','reason':f'Cloud Monitoring reported zero Application Load Balancer requests for {lookback_days} days.','location':getattr(rule,'region',None) or 'global','estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'request_count':0,'datapoints':len(points)},'scope':{'project_id':project_id}})
+    for router in routers:
+        router_id=str(getattr(router,'id','') or ''); router_name=str(getattr(router,'name','') or '')
+        if not router_id or not router_name: continue
+        for nat in (getattr(router,'nats',None) or []):
+            nat_name=str(getattr(nat,'name','') or '')
+            if not nat_name: continue
+            filt=f'metric.labels.router_id = "{router_id}" AND metric.labels.nat_gateway_name = "{nat_name}"'
+            sent=values('compute.googleapis.com/nat/sent_bytes_count',filt); received=values('compute.googleapis.com/nat/received_bytes_count',filt)
+            if sent and received and sum(sent)==0 and sum(received)==0:
+                resource=getattr(router,'self_link',None) or router_name
+                findings.append({'finding_key':f'gcp:idle-nat:{resource}:{nat_name}','provider':'gcp','resource_id':resource,'resource_name':nat_name,'resource_type':'NatGateway','reason':f'Cloud Monitoring reported zero sent and received NAT bytes for {lookback_days} days.','location':getattr(router,'region',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'sent_bytes':0,'received_bytes':0},'scope':{'project_id':project_id}})
+    return findings
+
+
 def find_empty_buckets(buckets, project_id):
     findings=[]
     for bucket in buckets:
@@ -460,6 +489,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
              snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
              region_client: Any = None, commitments_client: Any = None,
              storage_client: Any = None, bigquery_client: Any = None,
+             global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None,
              billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None, publisher_client: Any = None, subscriber_client: Any = None,
              billing_export_table: str | None = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
@@ -470,6 +500,9 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         from google.cloud import compute_v1
         disk_client = disk_client or compute_v1.DisksClient()
         address_client = address_client or compute_v1.AddressesClient()
+        global_forwarding_rules_client = global_forwarding_rules_client or compute_v1.GlobalForwardingRulesClient()
+        forwarding_rules_client = forwarding_rules_client or compute_v1.ForwardingRulesClient()
+        router_client = router_client or compute_v1.RoutersClient()
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
         instance_client = instance_client or compute_v1.InstancesClient()
         region_client = region_client or compute_v1.RegionsClient()
@@ -579,6 +612,18 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             subscriptions=subscriber_client.list_subscriptions(request={"project":parent})
             return find_idle_pubsub_resources(topics,subscriptions,monitoring_client,project_id,days)
         _collect(findings,errors,"Cloud Pub/Sub activity metrics",query_idle_pubsub)
+    if monitoring_client is not None and global_forwarding_rules_client is not None and forwarding_rules_client is not None and router_client is not None:
+        def query_idle_network_resources():
+            days=max(1,int(os.getenv("NETWORK_INACTIVITY_DAYS","7")))
+            rules=list(global_forwarding_rules_client.list(project=project_id))
+            for page in forwarding_rules_client.aggregated_list(project=project_id):
+                for scope in (getattr(page,"items",{}) or {}).values():
+                    rules.extend(getattr(scope,"forwarding_rules",None) or [])
+            routers=[router for page in router_client.aggregated_list(project=project_id)
+                     for scope in (getattr(page,"items",{}) or {}).values()
+                     for router in (getattr(scope,"routers",None) or [])]
+            return find_idle_network_resources(rules,routers,monitoring_client,project_id,days)
+        _collect(findings,errors,"Cloud Load Balancing and Cloud NAT metrics",query_idle_network_resources)
     if storage_client is not None:
         _collect(findings, errors, "Cloud Storage empty buckets", lambda: find_empty_buckets(storage_client.list_buckets(project=project_id), project_id))
     if function_client is not None and monitoring_client is not None:
