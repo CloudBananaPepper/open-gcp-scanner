@@ -57,3 +57,5 @@ MIT licensed.
 Function inactivity checks query Cloud Monitoring over FUNCTION_INACTIVITY_DAYS (default 30). Grant cloudfunctions.functions.list and monitoring.timeSeries.list. Missing execution metric series are left unclassified.
 
 Cloud Storage checks request at most one object per bucket. Grant storage.buckets.list and storage.objects.list; empty buckets are review prompts, not deletion instructions.
+
+Pub/Sub inactivity checks use publish request, delivery, and acknowledgement metrics over MESSAGE_INACTIVITY_DAYS (default 30). Grant pubsub.topics.list, pubsub.subscriptions.list, and monitoring.timeSeries.list. Missing metric series remain unclassified.

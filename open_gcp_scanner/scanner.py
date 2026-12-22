@@ -156,13 +156,18 @@ def find_cost_recommendations(recommendations: Iterable[Any], location: str) -> 
         duration_seconds = (getattr(duration, "seconds", 0) or 0) + (getattr(duration, "nanos", 0) or 0) / 1_000_000_000 if duration else 0
         amount = (getattr(money, "units", 0) or 0) + (getattr(money, "nanos", 0) or 0) / 1_000_000_000 if money else None
         monthly_savings = (-amount * (30 * 24 * 60 * 60) / duration_seconds) if amount is not None and amount < 0 and duration_seconds > 0 else None
+        last_refresh = getattr(recommendation, "last_refresh_time", None)
+        if hasattr(last_refresh, "ToJsonString"):
+            last_refresh = last_refresh.ToJsonString()
+        elif last_refresh is not None:
+            last_refresh = str(last_refresh)
         findings.append({"finding_key": f"gcp:recommender:{name}", "provider": "gcp", "resource_id": resource_id,
             "resource_name": resource_name, "resource_type": recommender_id,
             "reason": getattr(recommendation, "description", None) or f"Google Cloud recommends reviewing {subtype}.",
             "location": location, "estimated_monthly_savings": round(monthly_savings, 2) if monthly_savings is not None else None,
             "evidence": {"recommendation_id": name, "recommender_id": recommender_id, "target_resources": targets,
                          "recommender_subtype": subtype, "state": str(state) if state is not None else None,
-                         "priority": str(getattr(recommendation, "priority", "")),
+                         "priority": str(getattr(recommendation, "priority", "")), "last_refresh_time": last_refresh,
                          "projected_cost": amount, "projected_cost_currency": getattr(money, "currency_code", None) if money else None,
                          "projected_cost_duration_seconds": duration_seconds or None}})
     return findings
@@ -400,6 +405,30 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
     return findings
 
 
+def find_idle_pubsub_resources(topics, subscriptions, monitoring_client, project_id, lookback_days=30, now=None):
+    now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
+    def total(metric_type, label, resource_name):
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':f'metric.type = "{metric_type}" AND resource.labels.{label} = "{resource_name}"','interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+        values=[int(point.value.int64_value) for ts in series for point in (getattr(ts,'points',None) or []) if getattr(getattr(point,'value',None),'int64_value',None) is not None]
+        return sum(values) if values else None
+    findings=[]
+    for topic in topics:
+        name=str(getattr(topic,'name','') or '')
+        if not name: continue
+        resource=name.rsplit('/',1)[-1]; sent=total('pubsub.googleapis.com/topic/send_request_count','topic_id',resource)
+        if sent == 0:
+            findings.append({'finding_key':f'gcp:idle-pubsub-topic:{name}','provider':'gcp','resource_id':name,'resource_name':resource,'resource_type':'PubSubTopic','reason':f'Cloud Monitoring reported no publish requests for {lookback_days} days; review whether this topic is still needed.','location':None,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'publish_requests':0},'scope':{'project_id':project_id}})
+    for subscription in subscriptions:
+        name=str(getattr(subscription,'name','') or '')
+        if not name: continue
+        resource=name.rsplit('/',1)[-1]
+        sent=total('pubsub.googleapis.com/subscription/sent_message_count','subscription_id',resource)
+        acked=total('pubsub.googleapis.com/subscription/ack_message_count','subscription_id',resource)
+        if sent == 0 and acked == 0:
+            findings.append({'finding_key':f'gcp:idle-pubsub-subscription:{name}','provider':'gcp','resource_id':name,'resource_name':resource,'resource_type':'PubSubSubscription','reason':f'Cloud Monitoring reported no deliveries or acknowledgements for {lookback_days} days; review whether this subscription is still needed.','location':None,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'messages_sent':0,'messages_acknowledged':0},'scope':{'project_id':project_id}})
+    return findings
+
+
 def find_empty_buckets(buckets, project_id):
     findings=[]
     for bucket in buckets:
@@ -431,7 +460,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
              snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
              region_client: Any = None, commitments_client: Any = None,
              storage_client: Any = None, bigquery_client: Any = None,
-             billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None,
+             billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None, publisher_client: Any = None, subscriber_client: Any = None,
              billing_export_table: str | None = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
@@ -458,6 +487,9 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         from google.cloud import functions_v2, monitoring_v3
         function_client = function_client or functions_v2.FunctionServiceClient()
         monitoring_client = monitoring_client or monitoring_v3.MetricServiceClient()
+        from google.cloud import pubsub_v1
+        publisher_client = publisher_client or pubsub_v1.PublisherClient()
+        subscriber_client = subscriber_client or pubsub_v1.SubscriberClient()
     errors = []
     findings = []
     try:
@@ -539,6 +571,14 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 return []
             return find_budgets(budget_client.list_budgets(parent=billing_account), project_id)
         _collect(findings, errors, "Cloud Billing budgets", load_budgets)
+    if publisher_client is not None and subscriber_client is not None and monitoring_client is not None:
+        def query_idle_pubsub():
+            days=max(1,int(os.getenv("MESSAGE_INACTIVITY_DAYS","30")))
+            parent=f"projects/{project_id}"
+            topics=publisher_client.list_topics(request={"project":parent})
+            subscriptions=subscriber_client.list_subscriptions(request={"project":parent})
+            return find_idle_pubsub_resources(topics,subscriptions,monitoring_client,project_id,days)
+        _collect(findings,errors,"Cloud Pub/Sub activity metrics",query_idle_pubsub)
     if storage_client is not None:
         _collect(findings, errors, "Cloud Storage empty buckets", lambda: find_empty_buckets(storage_client.list_buckets(project=project_id), project_id))
     if function_client is not None and monitoring_client is not None:

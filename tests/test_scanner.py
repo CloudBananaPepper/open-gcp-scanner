@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, run_scan
 
 
 def page(**resources):
@@ -48,11 +48,12 @@ def test_find_stale_snapshots_uses_age_threshold():
 
 def test_find_cost_recommendations_only_include_active_recommendations():
     recommendations = [
-        SimpleNamespace(name="projects/p/locations/z/recommenders/google.compute.instance.IdleResourceRecommender/recommendations/idle-vm", target_resources=["//compute.googleapis.com/projects/p/zones/z/instances/vm-1"], description="Stop idle VM", recommender_subtype="IDLE_VM", state_info=SimpleNamespace(state="ACTIVE"), priority="P2", primary_impact=SimpleNamespace(cost_projection=SimpleNamespace(cost=SimpleNamespace(units=-20, nanos=0, currency_code="USD"), cost_in_local_currency=None, duration=SimpleNamespace(seconds=2592000, nanos=0)))),
+        SimpleNamespace(name="projects/p/locations/z/recommenders/google.compute.instance.IdleResourceRecommender/recommendations/idle-vm", target_resources=["//compute.googleapis.com/projects/p/zones/z/instances/vm-1"], description="Stop idle VM", recommender_subtype="IDLE_VM", state_info=SimpleNamespace(state="ACTIVE"), priority="P2", last_refresh_time=SimpleNamespace(ToJsonString=lambda: "2026-12-01T00:00:00Z"), primary_impact=SimpleNamespace(cost_projection=SimpleNamespace(cost=SimpleNamespace(units=-20, nanos=0, currency_code="USD"), cost_in_local_currency=None, duration=SimpleNamespace(seconds=2592000, nanos=0)))),
         SimpleNamespace(name="projects/p/locations/z/recommenders/r/recommendations/done", description="Already applied", recommender_subtype="IDLE_VM", state_info=SimpleNamespace(state="SUCCEEDED"), priority="P3"),
     ]
     findings = find_cost_recommendations(recommendations, "us-central1-a")
     assert len(findings) == 1
+    assert findings[0]["evidence"]["last_refresh_time"] == "2026-12-01T00:00:00Z"
     assert findings[0]["resource_type"] == "google.compute.instance.IdleResourceRecommender"
     assert findings[0]["resource_id"].endswith("instances/vm-1")
     assert findings[0]["estimated_monthly_savings"] == 20
@@ -326,3 +327,14 @@ def test_empty_buckets_check_only_first_object():
     findings = find_empty_buckets([empty, used], "project")
     assert len(findings) == 1
     assert findings[0]["resource_name"] == "empty"
+
+
+def test_idle_pubsub_requires_zero_activity_metrics():
+    topic = SimpleNamespace(name="projects/p/topics/t")
+    subscription = SimpleNamespace(name="projects/p/subscriptions/s")
+    point = SimpleNamespace(value=SimpleNamespace(int64_value=0))
+    monitor = SimpleNamespace(list_time_series=lambda **kwargs: [SimpleNamespace(points=[point])])
+    findings = find_idle_pubsub_resources([topic], [subscription], monitor, "p")
+    assert {item["resource_type"] for item in findings} == {"PubSubTopic", "PubSubSubscription"}
+    empty = SimpleNamespace(list_time_series=lambda **kwargs: [])
+    assert find_idle_pubsub_resources([topic], [subscription], empty, "p") == []
