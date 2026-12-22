@@ -400,11 +400,28 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
     return findings
 
 
+def find_inactive_functions(functions, monitoring_client, project_id, lookback_days=30, now=None):
+    now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400; out=[]
+    for fn in functions:
+        name=str(getattr(fn,'name','') or '')
+        if not name: continue
+        fname=name.rsplit('/',1)[-1]
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':f'metric.type = "cloudfunctions.googleapis.com/function/execution_count" AND resource.labels.function_name = "{fname}"','interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+        vals=[]
+        for ts in series:
+            for point in (getattr(ts,'points',None) or []):
+                value=getattr(point,'value',None); n=getattr(value,'int64_value',None) if value else None
+                if n is not None: vals.append(int(n))
+        if vals and all(v==0 for v in vals):
+            out.append({'finding_key':f'gcp:inactive-function:{name}','provider':'gcp','resource_id':name,'resource_name':fname,'resource_type':'CloudFunction','reason':f'Cloud Monitoring reported zero function executions for {lookback_days} days.','location':name.split('/locations/')[-1].split('/')[0] if '/locations/' in name else None,'estimated_monthly_savings':None,'evidence':{'metric':'cloudfunctions.googleapis.com/function/execution_count','lookback_days':lookback_days,'datapoints':len(vals),'execution_count':0},'scope':{'project_id':project_id}})
+    return out
+
+
 def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_client: Any = None,
              snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
              region_client: Any = None, commitments_client: Any = None,
              storage_client: Any = None, bigquery_client: Any = None,
-             billing_client: Any = None, budget_client: Any = None,
+             billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None,
              billing_export_table: str | None = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
@@ -428,6 +445,9 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         from google.cloud.billing import budgets_v1
         billing_client = billing_client or billing_v1.CloudBillingClient()
         budget_client = budget_client or budgets_v1.BudgetServiceClient()
+        from google.cloud import functions_v2, monitoring_v3
+        function_client = function_client or functions_v2.FunctionServiceClient()
+        monitoring_client = monitoring_client or monitoring_v3.MetricServiceClient()
     errors = []
     findings = []
     try:
@@ -509,6 +529,12 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 return []
             return find_budgets(budget_client.list_budgets(parent=billing_account), project_id)
         _collect(findings, errors, "Cloud Billing budgets", load_budgets)
+    if function_client is not None and monitoring_client is not None:
+        def query_inactive_functions():
+            days=max(1,int(os.getenv("FUNCTION_INACTIVITY_DAYS","30")))
+            fns=function_client.list_functions(parent=f"projects/{project_id}/locations/-")
+            return find_inactive_functions(fns,monitoring_client,project_id,days)
+        _collect(findings,errors,"Cloud Function execution metrics",query_inactive_functions)
     export_table = billing_export_table or os.getenv("GOOGLE_BILLING_EXPORT_TABLE", "").strip()
     if export_table:
         def query_service_costs():
