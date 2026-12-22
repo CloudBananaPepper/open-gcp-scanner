@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_inactive_functions, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, run_scan
 
 
 def page(**resources):
@@ -318,3 +318,11 @@ def test_inactive_function_requires_returned_zero_metrics():
     assert findings[0]["evidence"]["execution_count"] == 0
     empty = SimpleNamespace(list_time_series=lambda **kwargs: [])
     assert find_inactive_functions([fn], empty, "p") == []
+
+
+def test_empty_buckets_check_only_first_object():
+    empty = SimpleNamespace(name="empty", location="US", list_blobs=lambda **kwargs: iter(()))
+    used = SimpleNamespace(name="used", location="US", list_blobs=lambda **kwargs: iter([object()]))
+    findings = find_empty_buckets([empty, used], "project")
+    assert len(findings) == 1
+    assert findings[0]["resource_name"] == "empty"

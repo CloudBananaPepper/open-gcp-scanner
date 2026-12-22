@@ -400,6 +400,16 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
     return findings
 
 
+def find_empty_buckets(buckets, project_id):
+    findings=[]
+    for bucket in buckets:
+        if next(iter(bucket.list_blobs(max_results=1)),None) is not None:
+            continue
+        name=getattr(bucket,'name','unknown')
+        findings.append({'finding_key':f'gcp:empty-bucket:{name}','provider':'gcp','resource_id':f'{project_id}/buckets/{name}','resource_name':name,'resource_type':'StorageBucket','reason':'Cloud Storage bucket contains no objects; review whether it is still needed.','location':getattr(bucket,'location',None),'estimated_monthly_savings':None,'evidence':{'object_count_at_least':0},'scope':{'project_id':project_id}})
+    return findings
+
+
 def find_inactive_functions(functions, monitoring_client, project_id, lookback_days=30, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400; out=[]
     for fn in functions:
@@ -529,6 +539,8 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 return []
             return find_budgets(budget_client.list_budgets(parent=billing_account), project_id)
         _collect(findings, errors, "Cloud Billing budgets", load_budgets)
+    if storage_client is not None:
+        _collect(findings, errors, "Cloud Storage empty buckets", lambda: find_empty_buckets(storage_client.list_buckets(project=project_id), project_id))
     if function_client is not None and monitoring_client is not None:
         def query_inactive_functions():
             days=max(1,int(os.getenv("FUNCTION_INACTIVITY_DAYS","30")))
