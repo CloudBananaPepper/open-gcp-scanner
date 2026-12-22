@@ -61,3 +61,5 @@ Cloud Storage checks request at most one object per bucket. Grant storage.bucket
 Pub/Sub inactivity checks use publish request, delivery, and acknowledgement metrics over MESSAGE_INACTIVITY_DAYS (default 30). Grant pubsub.topics.list, pubsub.subscriptions.list, and monitoring.timeSeries.list. Missing metric series remain unclassified.
 
 Cloud Load Balancing request and Cloud NAT sent/received byte inactivity checks use NETWORK_INACTIVITY_DAYS (default 7). Grant compute.forwardingRules.list, compute.routers.list, and monitoring.timeSeries.list. Application Load Balancer request counters and NAT metric series must be present and zero; unsupported or missing telemetry remains unknown.
+
+Memorystore for Redis inactivity checks use the connected-client metric over CACHE_INACTIVITY_DAYS (default 7). Grant redis.instances.list and monitoring.timeSeries.list. Missing metric series remain unknown.
