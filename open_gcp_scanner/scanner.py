@@ -431,6 +431,30 @@ def find_idle_pubsub_resources(topics, subscriptions, monitoring_client, project
 
 
 
+def find_low_cpu_instances(instance_pages, monitoring_client, project_id, lookback_days=7, threshold_percent=5, now=None):
+    now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
+    findings=[]
+    for page in instance_pages:
+        for scope, scoped in (getattr(page,'items',{}) or {}).items():
+            if not scope.startswith('zones/'): continue
+            zone=scope.removeprefix('zones/')
+            for instance in (getattr(scoped,'instances',None) or []):
+                name=str(getattr(instance,'name','') or ''); iid=str(getattr(instance,'id','') or '')
+                if not name or not iid: continue
+                query=f'metric.type = "compute.googleapis.com/instance/cpu/utilization" AND resource.labels.instance_id = "{iid}" AND resource.labels.zone = "{zone}"'
+                series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+                values=[]
+                for ts in series:
+                    for point in (getattr(ts,'points',None) or []):
+                        value=getattr(point,'value',None); number=getattr(value,'double_value',None) if value else None
+                        if number is not None: values.append(float(number))
+                average=sum(values)/len(values) if values else None
+                if len(values)>=lookback_days and average is not None and average<threshold_percent/100:
+                    rid=getattr(instance,'self_link',None) or f'projects/{project_id}/{scope}/instances/{name}'
+                    findings.append({'finding_key':f'gcp:idle-vm:{rid}','provider':'gcp','resource_id':rid,'resource_name':name,'resource_type':'ComputeInstance','reason':f'Cloud Monitoring reported average CPU below {threshold_percent}% over {lookback_days} days.','location':zone,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'average_cpu_percent':average*100,'datapoints':len(values)},'scope':{'project_id':project_id}})
+    return findings
+
+
 def find_idle_redis_instances(instances, monitoring_client, project_id, lookback_days=7, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
     findings=[]
@@ -564,6 +588,11 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
         except Exception as exc:
             errors.append(f"Disk snapshots: {exc}")
+    if instance_client is not None and monitoring_client is not None:
+        def query_low_cpu_instances():
+            days=max(1,int(os.getenv("VM_CPU_LOOKBACK_DAYS","7")))
+            return find_low_cpu_instances(list(instance_client.aggregated_list(project=project_id)),monitoring_client,project_id,days,float(os.getenv("VM_LOW_CPU_THRESHOLD_PERCENT","5")))
+        _collect(findings,errors,"Compute Engine VM CPU metrics",query_low_cpu_instances)
     if recommender_client is not None and instance_client is not None:
         try:
             instance_pages = list(instance_client.aggregated_list(project=project_id))
