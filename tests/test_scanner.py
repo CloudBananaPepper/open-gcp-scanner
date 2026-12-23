@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_idle_firestore_databases, find_idle_alloydb_instances, find_idle_spanner_databases, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_idle_firestore_databases, find_idle_alloydb_instances, find_idle_spanner_databases, find_idle_bigtable_tables, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
 
 
 def page(**resources):
@@ -362,6 +362,30 @@ def test_run_scan_collects_spanner_database_activity(monkeypatch):
     addresses=SimpleNamespace(aggregated_list=lambda **kwargs:[])
     findings=run_scan("p",disk_client=disks,address_client=addresses,spanner_instance_client=instances,spanner_database_client=databases,monitoring_client=metrics)
     assert any(item["resource_type"]=="SpannerDatabase" for item in findings)
+
+
+def test_find_idle_bigtable_tables_requires_complete_zero_request_coverage():
+    table=SimpleNamespace(name="projects/p/instances/i1/tables/t1")
+    class Metrics:
+        def list_time_series(self, request):
+            assert 'resource.labels.table = "t1"' in request['filter']
+            assert request['aggregation']['cross_series_reducer']=="REDUCE_SUM"
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0)) for _ in range(30)])]
+    findings=find_idle_bigtable_tables([table],Metrics(),"p",30,datetime(2026,12,23,tzinfo=timezone.utc))
+    assert len(findings)==1 and findings[0]["resource_type"]=="BigtableTable"
+
+
+def test_run_scan_collects_bigtable_table_activity(monkeypatch):
+    monkeypatch.setenv("DATABASE_INACTIVITY_DAYS","1")
+    instance=SimpleNamespace(name="projects/p/instances/i1")
+    table=SimpleNamespace(name="projects/p/instances/i1/tables/t1")
+    instance_client=SimpleNamespace(list_instances=lambda **kwargs:SimpleNamespace(instances=[instance]))
+    table_client=SimpleNamespace(list_tables=lambda **kwargs:[table])
+    metrics=SimpleNamespace(list_time_series=lambda request:[SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])])
+    disks=SimpleNamespace(list=lambda **kwargs:[])
+    addresses=SimpleNamespace(aggregated_list=lambda **kwargs:[])
+    findings=run_scan("p",disk_client=disks,address_client=addresses,bigtable_instance_client=instance_client,bigtable_table_client=table_client,monitoring_client=metrics)
+    assert any(item["resource_type"]=="BigtableTable" for item in findings)
 
 def test_run_scan_requires_project():
     with pytest.raises(ValueError, match="GOOGLE_CLOUD_PROJECT"):

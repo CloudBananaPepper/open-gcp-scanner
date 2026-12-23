@@ -605,6 +605,29 @@ def find_idle_firestore_databases(databases, monitoring_client, project_id, look
 
 
 
+
+def find_idle_bigtable_tables(tables, monitoring_client, project_id, lookback_days=30, now=None):
+    now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
+    metric_type='bigtable.googleapis.com/server/request_count'
+    findings=[]
+    for table in tables:
+        name=str(getattr(table,'name','') or '')
+        parts=name.split('/')
+        if len(parts)<6 or parts[0]!='projects' or parts[2]!='instances' or parts[4]!='tables': continue
+        instance_id,table_id=parts[3],parts[5]
+        query=(f'resource.type = "bigtable_table" AND resource.labels.project_id = "{project_id}" AND resource.labels.instance = "{instance_id}" AND resource.labels.table = "{table_id}" AND metric.type = "{metric_type}"')
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':'ALIGN_SUM','cross_series_reducer':'REDUCE_SUM','group_by_fields':['resource.labels.project_id','resource.labels.instance','resource.labels.table']},'view':2})
+        values=[]
+        for ts in series:
+            for point in (getattr(ts,'points',None) or []):
+                value=getattr(point,'value',None)
+                number=getattr(value,'int64_value',None) if value else None
+                if number is not None: values.append(int(number))
+        if len(values)>=lookback_days and all(value==0 for value in values):
+            findings.append({'finding_key':f'gcp:idle-bigtable:{name}','provider':'gcp','resource_id':name,'resource_name':table_id,'resource_type':'BigtableTable','reason':f'Cloud Monitoring reported zero daily table requests for {lookback_days} days; review whether this table is still needed.','location':None,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':metric_type,'datapoints':len(values),'request_count':0},'scope':{'project_id':project_id}})
+    return findings
+
+
 def find_idle_spanner_databases(databases, monitoring_client, project_id, lookback_days=30, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
     metric_type='spanner.googleapis.com/api/request_count'
@@ -712,7 +735,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
              storage_client: Any = None, bigquery_client: Any = None,
              global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None, redis_client: Any = None, redis_cluster_client: Any = None, firestore_client: Any = None,
              billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None, publisher_client: Any = None, subscriber_client: Any = None,
-             billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None, cloud_sql_client: Any = None, alloydb_client: Any = None, spanner_instance_client: Any = None, spanner_database_client: Any = None) -> list[dict[str, Any]]:
+             billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None, cloud_sql_client: Any = None, alloydb_client: Any = None, spanner_instance_client: Any = None, spanner_database_client: Any = None, bigtable_instance_client: Any = None, bigtable_table_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -738,6 +761,9 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         from google.cloud.spanner_admin_database_v1 import DatabaseAdminClient
         spanner_instance_client = spanner_instance_client or InstanceAdminClient()
         spanner_database_client = spanner_database_client or DatabaseAdminClient()
+        from google.cloud.bigtable_admin_v2 import BigtableInstanceAdminClient, BigtableTableAdminClient
+        bigtable_instance_client = bigtable_instance_client or BigtableInstanceAdminClient()
+        bigtable_table_client = bigtable_table_client or BigtableTableAdminClient()
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
         instance_client = instance_client or compute_v1.InstancesClient()
         region_client = region_client or compute_v1.RegionsClient()
@@ -890,6 +916,14 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             databases=firestore_client.list_databases(request={"parent":f"projects/{project_id}"})
             return find_idle_firestore_databases(databases,monitoring_client,project_id,days)
         _collect(findings,errors,"Firestore database activity metrics",query_idle_firestore_databases)
+    if bigtable_instance_client is not None and bigtable_table_client is not None and monitoring_client is not None:
+        def query_idle_bigtable_tables():
+            days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
+            response=bigtable_instance_client.list_instances(parent=f"projects/{project_id}")
+            instances=getattr(response,"instances",None) or []
+            tables=[table for instance in instances for table in bigtable_table_client.list_tables(parent=instance.name)]
+            return find_idle_bigtable_tables(tables,monitoring_client,project_id,days)
+        _collect(findings,errors,"Bigtable table activity metrics",query_idle_bigtable_tables)
     if spanner_instance_client is not None and spanner_database_client is not None and monitoring_client is not None:
         def query_idle_spanner_databases():
             days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
