@@ -9,7 +9,7 @@ description = "Read-only Google Cloud resource waste checks using official SDKs.
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-dependencies = ["google-cloud-compute>=1.18.0", "google-cloud-recommender>=2.14.0", "google-cloud-storage>=2.18.0", "google-cloud-bigquery>=3.25.0", "google-cloud-billing>=1.21.0", "google-cloud-billing-budgets>=1.21.0", "google-cloud-functions>=1.16.0", "google-cloud-monitoring>=2.22.0", "google-cloud-pubsub>=2.24.0", "google-cloud-redis>=2.23.0"]
+dependencies = ["google-cloud-compute>=1.18.0", "google-cloud-recommender>=2.14.0", "google-cloud-storage>=2.18.0", "google-cloud-bigquery>=3.25.0", "google-cloud-billing>=1.21.0", "google-cloud-billing-budgets>=1.21.0", "google-cloud-functions>=1.16.0", "google-cloud-monitoring>=2.22.0", "google-cloud-pubsub>=2.24.0", "google-cloud-redis>=2.23.0", "google-cloud-secret-manager>=2.34.0", "google-cloud-logging>=3.17.3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

@@ -431,6 +431,37 @@ def find_idle_pubsub_resources(topics, subscriptions, monitoring_client, project
 
 
 
+def find_unused_secrets(secrets, access_entries, project_id, lookback_days=90, now=None):
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=lookback_days)
+    latest = {}
+    prefix = f"projects/{project_id}/secrets/"
+    for entry in access_entries:
+        payload = getattr(entry, "payload", None) or {}
+        proto = payload.get("protoPayload", {}) if isinstance(payload, dict) else {}
+        resource = str(proto.get("resourceName", "") or "")
+        name = resource.split("/versions/", 1)[0]
+        timestamp = getattr(entry, "timestamp", None)
+        if isinstance(timestamp, str):
+            try: timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            except ValueError: continue
+        if timestamp and timestamp.tzinfo is None: timestamp = timestamp.replace(tzinfo=timezone.utc)
+        if name.startswith(prefix) and timestamp and (name not in latest or timestamp > latest[name]): latest[name] = timestamp
+    findings = []
+    for secret in secrets:
+        name = str(getattr(secret, "name", "") or "")
+        if name.startswith(prefix) and (name not in latest or latest[name] < cutoff):
+            findings.append({"finding_key": f"gcp:unused-secret:{name}", "provider": "gcp",
+                "resource_id": name, "resource_name": name.rsplit("/", 1)[-1],
+                "resource_type": "SecretManagerSecret",
+                "reason": f"No AccessSecretVersion audit event was found in the last {lookback_days} days; review whether this secret is still needed.",
+                "location": None, "estimated_monthly_savings": None,
+                "evidence": {"lookback_days": lookback_days, "audit_event": "AccessSecretVersion",
+                    "audit_logs_required": "Secret Manager Data Access logs must be enabled and retained."},
+                "scope": {"project_id": project_id}})
+    return findings
+
+
 def find_low_cpu_instances(instance_pages, monitoring_client, project_id, lookback_days=7, threshold_percent=5, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
     findings=[]
@@ -537,7 +568,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
              storage_client: Any = None, bigquery_client: Any = None,
              global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None, redis_client: Any = None,
              billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None, publisher_client: Any = None, subscriber_client: Any = None,
-             billing_export_table: str | None = None) -> list[dict[str, Any]]:
+             billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -571,8 +602,23 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         from google.cloud import pubsub_v1
         publisher_client = publisher_client or pubsub_v1.PublisherClient()
         subscriber_client = subscriber_client or pubsub_v1.SubscriberClient()
+        if os.getenv("GCP_SECRET_ACCESS_LOGS_CONFIRMED", "").lower() == "true":
+            from google.cloud import secretmanager, logging as cloud_logging
+            secret_client = secret_client or secretmanager.SecretManagerServiceClient()
+            logging_client = logging_client or cloud_logging.Client(project=project_id)
     errors = []
     findings = []
+    if os.getenv("GCP_SECRET_ACCESS_LOGS_CONFIRMED", "").lower() == "true" and secret_client is not None and logging_client is not None:
+        def query_unused_secrets():
+            days = max(1, int(os.getenv("SECRET_ACCESS_LOOKBACK_DAYS", "90")))
+            start = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            entries = logging_client.list_entries(
+                filter_=f'protoPayload.methodName="google.cloud.secretmanager.v1.SecretManagerService.AccessSecretVersion" AND timestamp >= "{start}"',
+                page_size=1000,
+            )
+            secrets = secret_client.list_secrets(request={"parent": f"projects/{project_id}"})
+            return find_unused_secrets(secrets, entries, project_id, days)
+        _collect(findings, errors, "Secret Manager access audit logs", query_unused_secrets)
     try:
         disk_pages = list(disk_client.aggregated_list(project=project_id))
         findings.extend(find_unattached_disks(disk_pages))

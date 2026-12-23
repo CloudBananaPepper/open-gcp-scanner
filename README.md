@@ -65,3 +65,6 @@ Cloud Load Balancing request and Cloud NAT sent/received byte inactivity checks 
 Memorystore for Redis inactivity checks use the connected-client metric over CACHE_INACTIVITY_DAYS (default 7). Grant redis.instances.list and monitoring.timeSeries.list. Missing metric series remain unknown.
 
 Compute Engine VM inactivity checks query CPU utilization over VM_CPU_LOOKBACK_DAYS (default 7) and report mean utilization below VM_LOW_CPU_THRESHOLD_PERCENT (default 5). Missing series remain unknown.
+
+
+Secret Manager access-age checks are opt-in with GCP_SECRET_ACCESS_LOGS_CONFIRMED=true and use SECRET_ACCESS_LOOKBACK_DAYS (default 90). Enable and retain Secret Manager Data Access audit logs first; absent audit records cannot distinguish disabled logging from no access. Grant secretmanager.secrets.list and logging.logEntries.list.

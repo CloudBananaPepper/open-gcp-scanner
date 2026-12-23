@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_low_cpu_instances, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_low_cpu_instances, find_unused_secrets, run_scan
 
 
 def page(**resources):
@@ -368,3 +368,19 @@ def test_low_cpu_instances_require_returned_metric_coverage():
     findings = find_low_cpu_instances([page(instances=[instance])], Metrics(), "p", 7, 5, datetime(2026, 12, 1, tzinfo=timezone.utc))
     assert len(findings) == 1
     assert findings[0]["evidence"]["average_cpu_percent"] == 1
+
+
+def test_unused_secrets_require_confirmed_audit_log_evidence():
+    now = datetime(2026, 12, 23, tzinfo=timezone.utc)
+    recent = SimpleNamespace(
+        payload={"protoPayload": {"resourceName": "projects/p/secrets/used/versions/2"}},
+        timestamp=now - timedelta(days=10),
+    )
+    secrets = [
+        SimpleNamespace(name="projects/p/secrets/used"),
+        SimpleNamespace(name="projects/p/secrets/old"),
+    ]
+    findings = find_unused_secrets(secrets, [recent], "p", 90, now)
+    assert [item["resource_name"] for item in findings] == ["old"]
+    assert findings[0]["evidence"]["audit_event"] == "AccessSecretVersion"
+    assert findings[0]["evidence"]["audit_logs_required"]
