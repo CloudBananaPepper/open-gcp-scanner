@@ -408,9 +408,9 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
 def find_idle_pubsub_resources(topics, subscriptions, monitoring_client, project_id, lookback_days=30, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
     def total(metric_type, label, resource_name):
-        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':f'metric.type = "{metric_type}" AND resource.labels.{label} = "{resource_name}"','interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':f'metric.type = "{metric_type}" AND resource.labels.{label} = "{resource_name}"','interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':'ALIGN_SUM','cross_series_reducer':'REDUCE_SUM','group_by_fields':[f'resource.labels.{label}']},'view':2})
         values=[int(point.value.int64_value) for ts in series for point in (getattr(ts,'points',None) or []) if getattr(getattr(point,'value',None),'int64_value',None) is not None]
-        return sum(values) if values else None
+        return sum(values) if len(values)>=lookback_days else None
     findings=[]
     for topic in topics:
         name=str(getattr(topic,'name','') or '')
@@ -718,13 +718,13 @@ def find_inactive_functions(functions, monitoring_client, project_id, lookback_d
         name=str(getattr(fn,'name','') or '')
         if not name: continue
         fname=name.rsplit('/',1)[-1]
-        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':f'metric.type = "cloudfunctions.googleapis.com/function/execution_count" AND resource.labels.function_name = "{fname}"','interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':f'resource.type = "cloud_function" AND resource.labels.project_id = "{project_id}" AND resource.labels.function_name = "{fname}" AND metric.type = "cloudfunctions.googleapis.com/function/execution_count"','interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':'ALIGN_SUM','cross_series_reducer':'REDUCE_SUM','group_by_fields':['resource.labels.project_id','resource.labels.function_name','resource.labels.region']},'view':2})
         vals=[]
         for ts in series:
             for point in (getattr(ts,'points',None) or []):
                 value=getattr(point,'value',None); n=getattr(value,'int64_value',None) if value else None
                 if n is not None: vals.append(int(n))
-        if vals and all(v==0 for v in vals):
+        if len(vals)>=lookback_days and all(v==0 for v in vals):
             out.append({'finding_key':f'gcp:inactive-function:{name}','provider':'gcp','resource_id':name,'resource_name':fname,'resource_type':'CloudFunction','reason':f'Cloud Monitoring reported zero function executions for {lookback_days} days.','location':name.split('/locations/')[-1].split('/')[0] if '/locations/' in name else None,'estimated_monthly_savings':None,'evidence':{'metric':'cloudfunctions.googleapis.com/function/execution_count','lookback_days':lookback_days,'datapoints':len(vals),'execution_count':0},'scope':{'project_id':project_id}})
     return out
 

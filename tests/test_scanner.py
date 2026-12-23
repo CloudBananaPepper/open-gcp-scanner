@@ -421,10 +421,12 @@ def test_inactive_function_requires_returned_zero_metrics():
     point = SimpleNamespace(value=SimpleNamespace(int64_value=0))
     series = [SimpleNamespace(points=[point, point])]
     monitor = SimpleNamespace(list_time_series=lambda **kwargs: series)
-    findings = find_inactive_functions([fn], monitor, "p")
+    findings = find_inactive_functions([fn], monitor, "p", 2)
     assert findings[0]["evidence"]["execution_count"] == 0
     empty = SimpleNamespace(list_time_series=lambda **kwargs: [])
-    assert find_inactive_functions([fn], empty, "p") == []
+    assert find_inactive_functions([fn], empty, "p", 2) == []
+    partial = SimpleNamespace(list_time_series=lambda **kwargs: [SimpleNamespace(points=[point])])
+    assert find_inactive_functions([fn], partial, "p", 2) == []
 
 
 def test_empty_buckets_check_only_first_object():
@@ -440,10 +442,12 @@ def test_idle_pubsub_requires_zero_activity_metrics():
     subscription = SimpleNamespace(name="projects/p/subscriptions/s")
     point = SimpleNamespace(value=SimpleNamespace(int64_value=0))
     monitor = SimpleNamespace(list_time_series=lambda **kwargs: [SimpleNamespace(points=[point])])
-    findings = find_idle_pubsub_resources([topic], [subscription], monitor, "p")
+    findings = find_idle_pubsub_resources([topic], [subscription], monitor, "p", 1)
     assert {item["resource_type"] for item in findings} == {"PubSubTopic", "PubSubSubscription"}
     empty = SimpleNamespace(list_time_series=lambda **kwargs: [])
-    assert find_idle_pubsub_resources([topic], [subscription], empty, "p") == []
+    assert find_idle_pubsub_resources([topic], [subscription], empty, "p", 1) == []
+    partial = SimpleNamespace(list_time_series=lambda **kwargs: [SimpleNamespace(points=[])])
+    assert find_idle_pubsub_resources([topic], [subscription], partial, "p", 2) == []
 
 
 def test_idle_network_resources_require_complete_zero_metrics():

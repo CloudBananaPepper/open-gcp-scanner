@@ -54,11 +54,11 @@ pytest
 MIT licensed.
 
 
-Function inactivity checks query Cloud Monitoring over FUNCTION_INACTIVITY_DAYS (default 30). Grant cloudfunctions.functions.list and monitoring.timeSeries.list. Missing execution metric series are left unclassified.
+Function inactivity checks query daily execution totals over FUNCTION_INACTIVITY_DAYS (default 30); every daily point must be present and zero. Grant cloudfunctions.functions.list and monitoring.timeSeries.list. Missing daily coverage is left unclassified.
 
 Cloud Storage checks request at most one object per bucket. Grant storage.buckets.list and storage.objects.list; empty buckets are review prompts, not deletion instructions.
 
-Pub/Sub inactivity checks use publish request, delivery, and acknowledgement metrics over MESSAGE_INACTIVITY_DAYS (default 30). Grant pubsub.topics.list, pubsub.subscriptions.list, and monitoring.timeSeries.list. Missing metric series remain unclassified.
+Pub/Sub inactivity checks use daily publish request, delivery, and acknowledgement totals over MESSAGE_INACTIVITY_DAYS (default 30); each requested metric must have a full daily window of zero values. Grant pubsub.topics.list, pubsub.subscriptions.list, and monitoring.timeSeries.list. Missing daily coverage remains unclassified.
 
 Cloud Load Balancing request and Cloud NAT sent/received byte inactivity checks use NETWORK_INACTIVITY_DAYS (default 7). Grant compute.forwardingRules.list, compute.routers.list, and monitoring.timeSeries.list. Application Load Balancer request counters and NAT metric series must be present and zero; unsupported or missing telemetry remains unknown.
 
