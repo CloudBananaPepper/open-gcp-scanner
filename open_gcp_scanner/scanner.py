@@ -545,7 +545,7 @@ def find_low_cpu_instances(instance_pages, monitoring_client, project_id, lookba
                 name=str(getattr(instance,'name','') or ''); iid=str(getattr(instance,'id','') or '')
                 if not name or not iid: continue
                 query=f'metric.type = "compute.googleapis.com/instance/cpu/utilization" AND resource.labels.instance_id = "{iid}" AND resource.labels.zone = "{zone}"'
-                series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+                series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2,'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':'ALIGN_MEAN'}})
                 values=[]
                 for ts in series:
                     for point in (getattr(ts,'points',None) or []):

@@ -544,10 +544,16 @@ def test_low_cpu_instances_require_returned_metric_coverage():
     instance = SimpleNamespace(id=123, name="vm1", self_link="projects/p/zones/us-central1-a/instances/vm1")
     class Metrics:
         def list_time_series(self, request):
+            assert request["aggregation"]["alignment_period"]["seconds"] == 86400
+            assert request["aggregation"]["per_series_aligner"] == "ALIGN_MEAN"
             return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(double_value=0.01)) for _ in range(7)])]
     findings = find_low_cpu_instances([page(instances=[instance])], Metrics(), "p", 7, 5, datetime(2026, 12, 1, tzinfo=timezone.utc))
     assert len(findings) == 1
     assert findings[0]["evidence"]["average_cpu_percent"] == 1
+    class PartialMetrics:
+        def list_time_series(self, request):
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(double_value=0.01))])]
+    assert find_low_cpu_instances([page(instances=[instance])], PartialMetrics(), "p", 7, 5, datetime(2026, 12, 1, tzinfo=timezone.utc)) == []
 
 
 def test_unused_secrets_require_confirmed_audit_log_evidence():
