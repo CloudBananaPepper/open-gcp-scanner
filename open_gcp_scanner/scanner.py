@@ -604,6 +604,30 @@ def find_idle_firestore_databases(databases, monitoring_client, project_id, look
     return findings
 
 
+
+def find_idle_spanner_databases(databases, monitoring_client, project_id, lookback_days=30, now=None):
+    now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
+    metric_type='spanner.googleapis.com/api/request_count'
+    findings=[]
+    for database in databases:
+        name=str(getattr(database,'name','') or '')
+        parts=name.split('/')
+        if len(parts)<6 or parts[0]!='projects' or parts[2]!='instances' or parts[4]!='databases': continue
+        instance_id,database_id=parts[3],parts[5]
+        query=(f'resource.type = "spanner_instance" AND resource.labels.project_id = "{project_id}" AND resource.labels.instance_id = "{instance_id}" AND metric.labels.database = "{database_id}" AND metric.type = "{metric_type}"')
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':'ALIGN_MAX'},'view':2})
+        values=[]
+        for ts in series:
+            for point in (getattr(ts,'points',None) or []):
+                value=getattr(point,'value',None)
+                number=getattr(value,'double_value',None) if value else None
+                if number is None and value: number=getattr(value,'int64_value',None)
+                if number is not None: values.append(float(number))
+        if len(values)>=lookback_days and all(value==0 for value in values):
+            findings.append({'finding_key':f'gcp:idle-spanner:{name}','provider':'gcp','resource_id':name,'resource_name':database_id,'resource_type':'SpannerDatabase','reason':f'Cloud Monitoring reported zero daily maximum API request rate for {lookback_days} days; review whether this database is still needed.','location':getattr(database,'location_id',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':metric_type,'datapoints':len(values),'request_rate':0},'scope':{'project_id':project_id}})
+    return findings
+
+
 def find_idle_alloydb_instances(instances, monitoring_client, project_id, lookback_days=30, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
     metric_type='alloydb.googleapis.com/instance/postgres/total_connections'
@@ -688,7 +712,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
              storage_client: Any = None, bigquery_client: Any = None,
              global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None, redis_client: Any = None, redis_cluster_client: Any = None, firestore_client: Any = None,
              billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None, publisher_client: Any = None, subscriber_client: Any = None,
-             billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None, cloud_sql_client: Any = None, alloydb_client: Any = None) -> list[dict[str, Any]]:
+             billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None, cloud_sql_client: Any = None, alloydb_client: Any = None, spanner_instance_client: Any = None, spanner_database_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -710,6 +734,10 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         firestore_client = firestore_client or FirestoreAdminClient()
         from google.cloud.alloydb_v1 import AlloyDBAdminClient
         alloydb_client = alloydb_client or AlloyDBAdminClient()
+        from google.cloud.spanner_admin_instance_v1 import InstanceAdminClient
+        from google.cloud.spanner_admin_database_v1 import DatabaseAdminClient
+        spanner_instance_client = spanner_instance_client or InstanceAdminClient()
+        spanner_database_client = spanner_database_client or DatabaseAdminClient()
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
         instance_client = instance_client or compute_v1.InstancesClient()
         region_client = region_client or compute_v1.RegionsClient()
@@ -862,6 +890,13 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             databases=firestore_client.list_databases(request={"parent":f"projects/{project_id}"})
             return find_idle_firestore_databases(databases,monitoring_client,project_id,days)
         _collect(findings,errors,"Firestore database activity metrics",query_idle_firestore_databases)
+    if spanner_instance_client is not None and spanner_database_client is not None and monitoring_client is not None:
+        def query_idle_spanner_databases():
+            days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
+            instances=spanner_instance_client.list_instances(parent=f"projects/{project_id}")
+            databases=[database for instance in instances for database in spanner_database_client.list_databases(parent=instance.name)]
+            return find_idle_spanner_databases(databases,monitoring_client,project_id,days)
+        _collect(findings,errors,"Cloud Spanner database activity metrics",query_idle_spanner_databases)
     if alloydb_client is not None and monitoring_client is not None:
         def query_idle_alloydb_instances():
             days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
