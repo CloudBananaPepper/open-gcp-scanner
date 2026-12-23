@@ -578,6 +578,31 @@ def find_idle_redis_clusters(clusters, monitoring_client, project_id, lookback_d
             findings.append({'finding_key':f'gcp:idle-memorystore-redis-cluster:{name}','provider':'gcp','resource_id':name,'resource_name':cluster_id,'resource_type':'MemorystoreRedisCluster','reason':f'Cloud Monitoring reported fewer than one maximum connected client for {lookback_days} days; review whether this cluster is still needed.','location':location,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'redis.googleapis.com/cluster/clients/maximum_connected_clients','maximum_connected_clients':max(values)},'scope':{'project_id':project_id}})
     return findings
 
+
+def find_idle_firestore_databases(databases, monitoring_client, project_id, lookback_days=30, now=None):
+    now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
+    metrics=['firestore.googleapis.com/document/read_ops_count','firestore.googleapis.com/document/write_ops_count','firestore.googleapis.com/document/delete_ops_count']
+    findings=[]
+    for database in databases:
+        name=str(getattr(database,'name','') or '')
+        if not name: continue
+        parts=name.split('/')
+        if len(parts)<4 or parts[0]!='projects' or parts[2]!='databases': continue
+        database_id=parts[3]; values_by_metric={}
+        for metric_type in metrics:
+            query=(f'resource.type = "firestore.googleapis.com/Database" AND resource.labels.resource_container = "{project_id}" AND resource.labels.database_id = "{database_id}" AND metric.type = "{metric_type}"')
+            series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+            values=[]
+            for ts in series:
+                for point in (getattr(ts,'points',None) or []):
+                    value=getattr(point,'value',None)
+                    number=getattr(value,'int64_value',None) if value else None
+                    if number is not None: values.append(int(number))
+            values_by_metric[metric_type]=values
+        if all(values_by_metric.values()) and all(value==0 for values in values_by_metric.values() for value in values):
+            findings.append({'finding_key':f'gcp:idle-firestore:{name}','provider':'gcp','resource_id':name,'resource_name':database_id,'resource_type':'FirestoreDatabase','reason':f'Cloud Monitoring reported zero document reads, writes, and deletes for {lookback_days} days; review whether this database is still needed.','location':getattr(database,'location_id',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metrics':metrics,'read_ops':0,'write_ops':0,'delete_ops':0},'scope':{'project_id':project_id}})
+    return findings
+
 def find_idle_network_resources(forwarding_rules, routers, monitoring_client, project_id, lookback_days=7, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
     findings=[]
@@ -637,7 +662,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
              snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
              region_client: Any = None, commitments_client: Any = None,
              storage_client: Any = None, bigquery_client: Any = None,
-             global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None, redis_client: Any = None, redis_cluster_client: Any = None,
+             global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None, redis_client: Any = None, redis_cluster_client: Any = None, firestore_client: Any = None,
              billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None, publisher_client: Any = None, subscriber_client: Any = None,
              billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None, cloud_sql_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
@@ -657,6 +682,8 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         redis_client = redis_client or redis_v1.CloudRedisClient()
         from google.cloud.redis_cluster_v1 import CloudRedisClusterClient
         redis_cluster_client = redis_cluster_client or CloudRedisClusterClient()
+        from google.cloud.firestore_admin_v1 import FirestoreAdminClient
+        firestore_client = firestore_client or FirestoreAdminClient()
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
         instance_client = instance_client or compute_v1.InstancesClient()
         region_client = region_client or compute_v1.RegionsClient()
@@ -803,6 +830,12 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             clusters=redis_cluster_client.list_clusters(parent=f"projects/{project_id}/locations/-")
             return find_idle_redis_clusters(clusters,monitoring_client,project_id,days)
         _collect(findings,errors,"Memorystore Redis Cluster activity metrics",query_idle_redis_clusters)
+    if firestore_client is not None and monitoring_client is not None:
+        def query_idle_firestore_databases():
+            days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
+            databases=firestore_client.list_databases(request={"parent":f"projects/{project_id}"})
+            return find_idle_firestore_databases(databases,monitoring_client,project_id,days)
+        _collect(findings,errors,"Firestore database activity metrics",query_idle_firestore_databases)
     if monitoring_client is not None and global_forwarding_rules_client is not None and forwarding_rules_client is not None and router_client is not None:
         def query_idle_network_resources():
             days=max(1,int(os.getenv("NETWORK_INACTIVITY_DAYS","7")))

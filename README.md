@@ -63,6 +63,7 @@ Pub/Sub inactivity checks use publish request, delivery, and acknowledgement met
 Cloud Load Balancing request and Cloud NAT sent/received byte inactivity checks use NETWORK_INACTIVITY_DAYS (default 7). Grant compute.forwardingRules.list, compute.routers.list, and monitoring.timeSeries.list. Application Load Balancer request counters and NAT metric series must be present and zero; unsupported or missing telemetry remains unknown.
 
 Memorystore for Redis inactivity checks use the connected-client metric over CACHE_INACTIVITY_DAYS (default 7). Grant redis.instances.list and monitoring.timeSeries.list. Missing metric series remain unknown. Memorystore for Redis Cluster uses its cluster-level maximum_connected_clients metric over the same window; clusters are enumerated across regions with redis.clusters.list. Missing series remain unknown.
+Firestore database inactivity checks require zero read, write, and delete operation metrics over DATABASE_INACTIVITY_DAYS (default 30). Grant datastore.databases.list and monitoring.timeSeries.list; any missing metric leaves the database unknown.
 
 Compute Engine VM inactivity checks query CPU utilization over VM_CPU_LOOKBACK_DAYS (default 7) and report mean utilization below VM_LOW_CPU_THRESHOLD_PERCENT (default 5). Missing series remain unknown.
 

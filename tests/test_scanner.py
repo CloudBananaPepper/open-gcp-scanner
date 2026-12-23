@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_idle_firestore_databases, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
 
 
 def page(**resources):
@@ -294,6 +294,19 @@ def test_run_scan_collects_redis_cluster_activity():
     assert any(item["resource_type"]=="MemorystoreRedisCluster" for item in findings)
 
 
+def test_run_scan_collects_firestore_database_activity():
+    database=SimpleNamespace(name="projects/p/databases/(default)",location_id="us-central")
+    firestore=SimpleNamespace(list_databases=lambda **kwargs: [database])
+    class Metrics:
+        def list_time_series(self, request):
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
+    disks=SimpleNamespace(list=lambda **kwargs: [])
+    addresses=SimpleNamespace(aggregated_list=lambda **kwargs: [])
+    findings=run_scan("p",disk_client=disks,address_client=addresses,
+        firestore_client=firestore,monitoring_client=Metrics())
+    assert any(item["resource_type"]=="FirestoreDatabase" for item in findings)
+
+
 def test_run_scan_requires_project():
     with pytest.raises(ValueError, match="GOOGLE_CLOUD_PROJECT"):
         run_scan("")
@@ -392,6 +405,23 @@ def test_idle_redis_clusters_do_not_report_missing_metrics():
     class Metrics:
         def list_time_series(self, request): return []
     assert find_idle_redis_clusters([cluster],Metrics(),"p",7,datetime(2026,12,1,tzinfo=timezone.utc))==[]
+
+
+def test_idle_firestore_databases_require_zero_read_write_delete_metrics():
+    database=SimpleNamespace(name="projects/p/databases/(default)",location_id="us-central")
+    class Metrics:
+        def list_time_series(self, request):
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
+    findings=find_idle_firestore_databases([database],Metrics(),"p",30,datetime(2026,12,1,tzinfo=timezone.utc))
+    assert len(findings)==1
+    assert findings[0]["resource_type"]=="FirestoreDatabase"
+
+
+def test_idle_firestore_databases_do_not_report_missing_metrics():
+    database=SimpleNamespace(name="projects/p/databases/(default)")
+    class Metrics:
+        def list_time_series(self, request): return []
+    assert find_idle_firestore_databases([database],Metrics(),"p",30,datetime(2026,12,1,tzinfo=timezone.utc))==[]
 
 
 def test_low_cpu_instances_require_returned_metric_coverage():
