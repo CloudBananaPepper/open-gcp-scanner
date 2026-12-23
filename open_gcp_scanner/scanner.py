@@ -173,6 +173,28 @@ def find_cost_recommendations(recommendations: Iterable[Any], location: str) -> 
     return findings
 
 
+def resolve_billing_export_table(project_id: str, configured: str | None = None) -> str:
+    """Resolve a single export table or a semicolon-separated project=table map."""
+    raw = (configured or os.getenv("GOOGLE_BILLING_EXPORT_TABLES", "")).strip()
+    if not raw:
+        return os.getenv("GOOGLE_BILLING_EXPORT_TABLE", "").strip()
+    if "=" not in raw:
+        return raw
+    mapping = {}
+    for entry in raw.split(";"):
+        project, separator, table = entry.strip().partition("=")
+        if not separator or not project or not table or not re.fullmatch(r"[A-Za-z0-9-]+", project):
+            raise ValueError("GOOGLE_BILLING_EXPORT_TABLES entries must be project-id=project.dataset.table separated by semicolons.")
+        if project in mapping:
+            raise ValueError(f"Duplicate billing export mapping for project {project}.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", table):
+            raise ValueError(f"Invalid BigQuery billing export table for project {project}.")
+        mapping[project] = table
+    if project_id not in mapping:
+        raise ValueError(f"Project {project_id} is not mapped to a BigQuery billing export table.")
+    return mapping[project_id]
+
+
 def build_service_cost_query(export_table: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
@@ -958,7 +980,11 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             fns=function_client.list_functions(parent=f"projects/{project_id}/locations/-")
             return find_inactive_functions(fns,monitoring_client,project_id,days)
         _collect(findings,errors,"Cloud Function execution metrics",query_inactive_functions)
-    export_table = billing_export_table or os.getenv("GOOGLE_BILLING_EXPORT_TABLE", "").strip()
+    try:
+        export_table = resolve_billing_export_table(project_id, billing_export_table)
+    except ValueError as exc:
+        export_table = ""
+        errors.append(f"Cloud Billing export costs: {exc}")
     if export_table:
         def query_service_costs():
             from google.cloud import bigquery

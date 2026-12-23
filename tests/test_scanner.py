@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_idle_firestore_databases, find_idle_alloydb_instances, find_idle_spanner_databases, find_idle_bigtable_tables, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, resolve_billing_export_table, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_idle_firestore_databases, find_idle_alloydb_instances, find_idle_spanner_databases, find_idle_bigtable_tables, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
 
 
 def page(**resources):
@@ -57,6 +57,20 @@ def test_find_cost_recommendations_only_include_active_recommendations():
     assert findings[0]["resource_type"] == "google.compute.instance.IdleResourceRecommender"
     assert findings[0]["resource_id"].endswith("instances/vm-1")
     assert findings[0]["estimated_monthly_savings"] == 20
+
+
+def test_resolve_billing_export_table_supports_per_project_billing_accounts(monkeypatch):
+    monkeypatch.setenv("GOOGLE_BILLING_EXPORT_TABLES", "project-a=bill-a.costs.export_a;project-b=bill-b.costs.export_b")
+    assert resolve_billing_export_table("project-a") == "bill-a.costs.export_a"
+    assert resolve_billing_export_table("project-b") == "bill-b.costs.export_b"
+    with pytest.raises(ValueError, match="not mapped"):
+        resolve_billing_export_table("project-c")
+
+
+def test_resolve_billing_export_table_preserves_single_table_setting(monkeypatch):
+    monkeypatch.delenv("GOOGLE_BILLING_EXPORT_TABLES", raising=False)
+    monkeypatch.setenv("GOOGLE_BILLING_EXPORT_TABLE", "billing.costs.export")
+    assert resolve_billing_export_table("project-a") == "billing.costs.export"
 
 
 def test_build_service_cost_query_validates_table_and_binds_project():

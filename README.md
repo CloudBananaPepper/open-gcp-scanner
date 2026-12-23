@@ -17,6 +17,8 @@ Uses Google Application Default Credentials. For local development run `gcloud a
 ```bash
 export GOOGLE_CLOUD_PROJECT="my-project-id"
 export GOOGLE_BILLING_EXPORT_TABLE="billing-project.billing_dataset.gcp_billing_export_v1_ACCOUNTID"
+
+For projects billed through multiple billing accounts, set GOOGLE_BILLING_EXPORT_TABLES to a semicolon-separated project-to-export mapping, for example project-a=billing-a.costs.gcp_billing_export_v1_A;project-b=billing-b.costs.gcp_billing_export_v1_B. Each scanned project uses its mapped billing account export. The existing GOOGLE_BILLING_EXPORT_TABLE setting remains the single-table fallback.
 open-gcp-scanner scan
 open-gcp-scanner scan --output json > findings.json
 ```
