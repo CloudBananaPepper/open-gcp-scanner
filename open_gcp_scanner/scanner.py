@@ -181,7 +181,8 @@ def build_service_cost_query(export_table: str) -> str:
         "SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS total_cost ",
         "FROM ", chr(96), export_table, chr(96), " ",
         "WHERE project.id = @project_id AND usage_start_time >= ",
-        "TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY) ",
+        "TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 1 MONTH)) ",
+        "AND usage_start_time < TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH)) ",
         "GROUP BY service_name, currency ORDER BY total_cost DESC"])
 
 
@@ -356,7 +357,7 @@ def find_monthly_cost_forecasts(rows, project_id, export_table, today=None):
     return findings
 
 def find_service_costs(rows: Iterable[Any], project_id: str, export_table: str,
-                       period_days: int = 30) -> list[dict[str, Any]]:
+                       period_label: str = "previous calendar month") -> list[dict[str, Any]]:
     findings = []
     for row in rows:
         service = row.get("service_name") if isinstance(row, dict) else row.service_name
@@ -366,10 +367,10 @@ def find_service_costs(rows: Iterable[Any], project_id: str, export_table: str,
         resource_id = f"{project_id}/services/{service}"
         findings.append({"finding_key": f"gcp:service-cost:{project_id}:{service}:{currency or 'unknown'}",
             "provider": "gcp", "resource_id": resource_id, "resource_name": str(service),
-            "resource_type": "ServiceCost", "reason": f"Actual Google Cloud cost over the last {period_days} days.",
+            "resource_type": "ServiceCost", "reason": f"Actual Google Cloud cost by service for the {period_label}.",
             "location": None, "estimated_monthly_savings": None,
             "evidence": {"cost": float(cost or 0), "currency": currency,
-                         "period_days": period_days, "billing_export_table": export_table},
+                         "period": period_label, "billing_export_table": export_table},
             "scope": {"project_id": project_id}})
     return findings
 

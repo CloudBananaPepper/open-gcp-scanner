@@ -64,6 +64,8 @@ def test_build_service_cost_query_validates_table_and_binds_project():
     assert "billing-project.costs.gcp_billing_export_v1_123" in query
     assert "project.id = @project_id" in query
     assert "UNNEST(credits)" in query
+    assert "INTERVAL 1 MONTH" in query
+    assert "TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH))" in query
     with pytest.raises(ValueError):
         build_service_cost_query("billing-project.costs;DROP_TABLE")
 
@@ -110,6 +112,7 @@ def test_find_service_costs_includes_currency_and_period():
     assert findings[0]["resource_type"] == "ServiceCost"
     assert findings[0]["evidence"]["cost"] == 72.25
     assert findings[0]["evidence"]["currency"] == "USD"
+    assert findings[0]["evidence"]["period"] == "previous calendar month"
     assert findings[0]["scope"] == {"project_id": "project-a"}
 
 
