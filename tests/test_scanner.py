@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
 
 
 def page(**resources):
@@ -281,6 +281,19 @@ def test_cli_reports_partial_scan_errors(monkeypatch, capsys):
     assert "Scan warning: one service denied access" in captured.err
 
 
+def test_run_scan_collects_redis_cluster_activity():
+    cluster=SimpleNamespace(name="projects/p/locations/us-central1/clusters/cache1")
+    redis_cluster=SimpleNamespace(list_clusters=lambda **kwargs: [cluster])
+    class Metrics:
+        def list_time_series(self, request):
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
+    disks=SimpleNamespace(list=lambda **kwargs: [])
+    addresses=SimpleNamespace(aggregated_list=lambda **kwargs: [])
+    findings=run_scan("p",disk_client=disks,address_client=addresses,
+        redis_cluster_client=redis_cluster,monitoring_client=Metrics())
+    assert any(item["resource_type"]=="MemorystoreRedisCluster" for item in findings)
+
+
 def test_run_scan_requires_project():
     with pytest.raises(ValueError, match="GOOGLE_CLOUD_PROJECT"):
         run_scan("")
@@ -358,6 +371,27 @@ def test_idle_redis_instances_require_returned_connection_metrics():
     findings = find_idle_redis_instances([instance], Metrics(), "p", 7, datetime(2026, 12, 1, tzinfo=timezone.utc))
     assert len(findings) == 1
     assert findings[0]["resource_type"] == "MemorystoreRedis"
+
+
+def test_idle_redis_clusters_require_returned_maximum_client_metrics():
+    cluster=SimpleNamespace(name="projects/p/locations/us-central1/clusters/cache1")
+    class Metrics:
+        def list_time_series(self, request):
+            assert 'resource.type = "redis.googleapis.com/Cluster"' in request["filter"]
+            assert 'resource.labels.location = "us-central1"' in request["filter"]
+            assert 'cluster/clients/maximum_connected_clients' in request["filter"]
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
+    findings=find_idle_redis_clusters([cluster],Metrics(),"p",7,datetime(2026,12,1,tzinfo=timezone.utc))
+    assert len(findings)==1
+    assert findings[0]["resource_type"]=="MemorystoreRedisCluster"
+    assert findings[0]["evidence"]["maximum_connected_clients"]==0
+
+
+def test_idle_redis_clusters_do_not_report_missing_metrics():
+    cluster=SimpleNamespace(name="projects/p/locations/us-central1/clusters/cache1")
+    class Metrics:
+        def list_time_series(self, request): return []
+    assert find_idle_redis_clusters([cluster],Metrics(),"p",7,datetime(2026,12,1,tzinfo=timezone.utc))==[]
 
 
 def test_low_cpu_instances_require_returned_metric_coverage():

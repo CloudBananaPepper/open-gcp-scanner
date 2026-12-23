@@ -556,6 +556,28 @@ def find_idle_redis_instances(instances, monitoring_client, project_id, lookback
     return findings
 
 
+
+def find_idle_redis_clusters(clusters, monitoring_client, project_id, lookback_days=7, now=None):
+    now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
+    findings=[]
+    for cluster in clusters:
+        name=str(getattr(cluster,'name','') or '')
+        if not name: continue
+        parts=name.split('/')
+        if len(parts)<6 or parts[0]!='projects' or parts[2]!='locations' or parts[4]!='clusters': continue
+        cluster_id=parts[5]; location=parts[3]
+        query=(f'resource.type = "redis.googleapis.com/Cluster" AND resource.labels.resource_container = "{project_id}" AND resource.labels.location = "{location}" AND resource.labels.cluster_id = "{cluster_id}" AND metric.type = "redis.googleapis.com/cluster/clients/maximum_connected_clients"')
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+        values=[]
+        for ts in series:
+            for point in (getattr(ts,'points',None) or []):
+                value=getattr(point,'value',None)
+                number=getattr(value,'int64_value',None) if value else None
+                if number is not None: values.append(float(number))
+        if values and all(value<1 for value in values):
+            findings.append({'finding_key':f'gcp:idle-memorystore-redis-cluster:{name}','provider':'gcp','resource_id':name,'resource_name':cluster_id,'resource_type':'MemorystoreRedisCluster','reason':f'Cloud Monitoring reported fewer than one maximum connected client for {lookback_days} days; review whether this cluster is still needed.','location':location,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'redis.googleapis.com/cluster/clients/maximum_connected_clients','maximum_connected_clients':max(values)},'scope':{'project_id':project_id}})
+    return findings
+
 def find_idle_network_resources(forwarding_rules, routers, monitoring_client, project_id, lookback_days=7, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
     findings=[]
@@ -615,7 +637,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
              snapshot_client: Any = None, instance_client: Any = None, recommender_client: Any = None,
              region_client: Any = None, commitments_client: Any = None,
              storage_client: Any = None, bigquery_client: Any = None,
-             global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None, redis_client: Any = None,
+             global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None, redis_client: Any = None, redis_cluster_client: Any = None,
              billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None, publisher_client: Any = None, subscriber_client: Any = None,
              billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None, cloud_sql_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
@@ -633,6 +655,8 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         from google.cloud import sqladmin_v1beta4
         cloud_sql_client = cloud_sql_client or sqladmin_v1beta4.SqlInstancesServiceClient()
         redis_client = redis_client or redis_v1.CloudRedisClient()
+        from google.cloud.redis_cluster_v1 import CloudRedisClusterClient
+        redis_cluster_client = redis_cluster_client or CloudRedisClusterClient()
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
         instance_client = instance_client or compute_v1.InstancesClient()
         region_client = region_client or compute_v1.RegionsClient()
@@ -773,6 +797,12 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             days=max(1,int(os.getenv("CACHE_INACTIVITY_DAYS","7")))
             return find_idle_redis_instances(redis_client.list_instances(parent=f"projects/{project_id}/locations/-"),monitoring_client,project_id,days)
         _collect(findings,errors,"Memorystore Redis activity metrics",query_idle_redis_instances)
+    if redis_cluster_client is not None and monitoring_client is not None:
+        def query_idle_redis_clusters():
+            days=max(1,int(os.getenv("CACHE_INACTIVITY_DAYS","7")))
+            clusters=redis_cluster_client.list_clusters(parent=f"projects/{project_id}/locations/-")
+            return find_idle_redis_clusters(clusters,monitoring_client,project_id,days)
+        _collect(findings,errors,"Memorystore Redis Cluster activity metrics",query_idle_redis_clusters)
     if monitoring_client is not None and global_forwarding_rules_client is not None and forwarding_rules_client is not None and router_client is not None:
         def query_idle_network_resources():
             days=max(1,int(os.getenv("NETWORK_INACTIVITY_DAYS","7")))
