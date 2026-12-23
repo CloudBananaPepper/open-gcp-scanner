@@ -68,3 +68,6 @@ Compute Engine VM inactivity checks query CPU utilization over VM_CPU_LOOKBACK_D
 
 
 Secret Manager access-age checks are opt-in with GCP_SECRET_ACCESS_LOGS_CONFIRMED=true and use SECRET_ACCESS_LOOKBACK_DAYS (default 90). Enable and retain Secret Manager Data Access audit logs first; absent audit records cannot distinguish disabled logging from no access. Grant secretmanager.secrets.list and logging.logEntries.list.
+
+
+Cloud SQL inactivity checks query daily mean connection counts over DATABASE_INACTIVITY_DAYS (default 30). PostgreSQL uses num_backends; MySQL and SQL Server use database/network/connections. At least one datapoint per day is required and missing series remain unknown. Grant Cloud SQL instance list, monitoring time-series list, and the Cloud SQL Admin API.

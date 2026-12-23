@@ -462,6 +462,55 @@ def find_unused_secrets(secrets, access_entries, project_id, lookback_days=90, n
     return findings
 
 
+def find_idle_cloud_sql_instances(instances, monitoring_client, project_id, lookback_days=30, now=None):
+    now = now or datetime.now(timezone.utc)
+    end_time = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    end = int(end_time.timestamp())
+    start = end - lookback_days * 86400
+    findings = []
+    for instance in instances:
+        name = str(getattr(instance, "name", "") or "")
+        version = str(getattr(instance, "database_version", "") or "").upper()
+        state = str(getattr(instance, "state", "") or "").upper()
+        if not name or state not in {"", "RUNNABLE"}:
+            continue
+        if version.startswith("POSTGRES"):
+            metric = "cloudsql.googleapis.com/database/postgresql/num_backends"
+        elif version.startswith(("MYSQL", "SQLSERVER")):
+            metric = "cloudsql.googleapis.com/database/network/connections"
+        else:
+            continue
+        database_id = f"{project_id}:{name}"
+        query = f'metric.type = "{metric}" AND resource.labels.database_id = "{database_id}"'
+        series = monitoring_client.list_time_series(request={
+            "name": f"projects/{project_id}", "filter": query,
+            "interval": {"start_time": {"seconds": start}, "end_time": {"seconds": end}},
+            "view": 2,
+            "aggregation": {"alignment_period": {"seconds": 86400}, "per_series_aligner": "ALIGN_MEAN"},
+        })
+        values = []
+        for time_series in series:
+            for point in (getattr(time_series, "points", None) or []):
+                value = getattr(point, "value", None)
+                if value:
+                    integer = getattr(value, "int64_value", None)
+                    decimal = getattr(value, "double_value", None)
+                    number = integer if integer not in (None, 0) else decimal
+                    if number is not None:
+                        values.append(float(number))
+        if len(values) < lookback_days or any(value != 0 for value in values[-lookback_days:]):
+            continue
+        resource_id = f"projects/{project_id}/instances/{name}"
+        findings.append({"finding_key": f"gcp:idle-cloud-sql:{resource_id}", "provider": "gcp",
+            "resource_id": resource_id, "resource_name": name, "resource_type": "CloudSqlInstance",
+            "reason": f"Cloud Monitoring reported zero daily average connections for {lookback_days} days; review whether this instance is still needed.",
+            "location": getattr(instance, "region", None), "estimated_monthly_savings": None,
+            "evidence": {"metric": metric, "lookback_days": lookback_days,
+                "daily_average_connections": 0, "datapoints": len(values), "database_version": version},
+            "scope": {"project_id": project_id}})
+    return findings
+
+
 def find_low_cpu_instances(instance_pages, monitoring_client, project_id, lookback_days=7, threshold_percent=5, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
     findings=[]
@@ -568,7 +617,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
              storage_client: Any = None, bigquery_client: Any = None,
              global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None, redis_client: Any = None,
              billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None, publisher_client: Any = None, subscriber_client: Any = None,
-             billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None) -> list[dict[str, Any]]:
+             billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None, cloud_sql_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -581,6 +630,8 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         forwarding_rules_client = forwarding_rules_client or compute_v1.ForwardingRulesClient()
         router_client = router_client or compute_v1.RoutersClient()
         from google.cloud import redis_v1
+        from google.cloud import sqladmin_v1beta4
+        cloud_sql_client = cloud_sql_client or sqladmin_v1beta4.SqlInstancesServiceClient()
         redis_client = redis_client or redis_v1.CloudRedisClient()
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
         instance_client = instance_client or compute_v1.InstancesClient()
@@ -639,6 +690,12 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             days=max(1,int(os.getenv("VM_CPU_LOOKBACK_DAYS","7")))
             return find_low_cpu_instances(list(instance_client.aggregated_list(project=project_id)),monitoring_client,project_id,days,float(os.getenv("VM_LOW_CPU_THRESHOLD_PERCENT","5")))
         _collect(findings,errors,"Compute Engine VM CPU metrics",query_low_cpu_instances)
+    if cloud_sql_client is not None and monitoring_client is not None:
+        def query_idle_cloud_sql_instances():
+            days = max(1, int(os.getenv("DATABASE_INACTIVITY_DAYS", "30")))
+            instances = cloud_sql_client.list(request={"project": project_id})
+            return find_idle_cloud_sql_instances(instances, monitoring_client, project_id, days)
+        _collect(findings, errors, "Cloud SQL activity metrics", query_idle_cloud_sql_instances)
     if recommender_client is not None and instance_client is not None:
         try:
             instance_pages = list(instance_client.aggregated_list(project=project_id))

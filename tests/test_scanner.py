@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_low_cpu_instances, find_unused_secrets, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
 
 
 def page(**resources):
@@ -384,3 +384,42 @@ def test_unused_secrets_require_confirmed_audit_log_evidence():
     assert [item["resource_name"] for item in findings] == ["old"]
     assert findings[0]["evidence"]["audit_event"] == "AccessSecretVersion"
     assert findings[0]["evidence"]["audit_logs_required"]
+
+
+def test_idle_cloud_sql_requires_zero_connection_coverage_for_supported_engines():
+    instances = [
+        SimpleNamespace(name="pg1", database_version="POSTGRES_15", state="RUNNABLE", region="us-central1"),
+        SimpleNamespace(name="mysql1", database_version="MYSQL_8_0", state="RUNNABLE", region="us-central1"),
+    ]
+    class Metrics:
+        def list_time_series(self, request):
+            metric = "postgresql/num_backends" if "postgresql/num_backends" in request["filter"] else "network/connections"
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(double_value=0.0)) for _ in range(30)])]
+    findings = find_idle_cloud_sql_instances(instances, Metrics(), "p", 30, datetime(2026, 12, 23, tzinfo=timezone.utc))
+    assert {item["resource_name"] for item in findings} == {"pg1", "mysql1"}
+    assert {item["evidence"]["metric"].rsplit("/", 1)[-1] for item in findings} == {"num_backends", "connections"}
+
+
+def test_idle_cloud_sql_keeps_missing_metrics_unknown():
+    instance = SimpleNamespace(name="sql1", database_version="POSTGRES_15", state="RUNNABLE", region="us-central1")
+    class Metrics:
+        def list_time_series(self, request):
+            return []
+    assert find_idle_cloud_sql_instances([instance], Metrics(), "p", 30, datetime(2026, 12, 23, tzinfo=timezone.utc)) == []
+
+
+def test_run_scan_collects_cloud_sql_activity_findings():
+    instance = SimpleNamespace(name="sql1", database_version="POSTGRES_15", state="RUNNABLE", region="us-central1")
+    class EmptyCompute:
+        def aggregated_list(self, project):
+            return []
+    class Sql:
+        def list(self, request):
+            assert request == {"project": "p"}
+            return [instance]
+    class Metrics:
+        def list_time_series(self, request):
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(double_value=0.0)) for _ in range(30)])]
+    findings = run_scan("p", disk_client=EmptyCompute(), address_client=EmptyCompute(),
+        cloud_sql_client=Sql(), monitoring_client=Metrics())
+    assert any(item["resource_type"] == "CloudSqlInstance" for item in findings)
