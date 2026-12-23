@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_idle_firestore_databases, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_idle_firestore_databases, find_idle_alloydb_instances, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
 
 
 def page(**resources):
@@ -305,6 +305,38 @@ def test_run_scan_collects_firestore_database_activity():
     findings=run_scan("p",disk_client=disks,address_client=addresses,
         firestore_client=firestore,monitoring_client=Metrics())
     assert any(item["resource_type"]=="FirestoreDatabase" for item in findings)
+
+
+def test_find_idle_alloydb_instances_requires_zero_connection_coverage():
+    instance=SimpleNamespace(name="projects/p/locations/us-central1/clusters/db1/instances/primary")
+    class Metrics:
+        def list_time_series(self, request):
+            assert 'alloydb.googleapis.com/instance/postgres/total_connections' in request['filter']
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0)) for _ in range(30)])]
+    findings=find_idle_alloydb_instances([instance],Metrics(),"p",30,datetime(2026,12,23,tzinfo=timezone.utc))
+    assert len(findings)==1 and findings[0]["resource_type"]=="AlloyDBInstance"
+    assert findings[0]["evidence"]["datapoints"]==30
+
+
+def test_find_idle_alloydb_instances_leaves_active_or_missing_metrics_unknown():
+    instances=[SimpleNamespace(name=f"projects/p/locations/us-central1/clusters/db1/instances/{item}") for item in ("active","unknown")]
+    class Metrics:
+        def list_time_series(self, request):
+            if 'instance_id = "active"' in request['filter']:
+                return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0)),SimpleNamespace(value=SimpleNamespace(int64_value=1))])]
+            return []
+    assert find_idle_alloydb_instances(instances,Metrics(),"p",30,datetime(2026,12,23,tzinfo=timezone.utc))==[]
+
+
+def test_run_scan_collects_alloydb_activity_findings(monkeypatch):
+    monkeypatch.setenv("DATABASE_INACTIVITY_DAYS","1")
+    instance=SimpleNamespace(name="projects/p/locations/us-central1/clusters/db1/instances/primary")
+    alloydb=SimpleNamespace(list_instances=lambda **kwargs: [instance])
+    metrics=SimpleNamespace(list_time_series=lambda request: [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])])
+    disks=SimpleNamespace(list=lambda **kwargs: [])
+    addresses=SimpleNamespace(aggregated_list=lambda **kwargs: [])
+    findings=run_scan("p",disk_client=disks,address_client=addresses,alloydb_client=alloydb,monitoring_client=metrics)
+    assert any(item["resource_type"]=="AlloyDBInstance" for item in findings)
 
 
 def test_run_scan_requires_project():

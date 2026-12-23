@@ -603,6 +603,30 @@ def find_idle_firestore_databases(databases, monitoring_client, project_id, look
             findings.append({'finding_key':f'gcp:idle-firestore:{name}','provider':'gcp','resource_id':name,'resource_name':database_id,'resource_type':'FirestoreDatabase','reason':f'Cloud Monitoring reported zero document reads, writes, and deletes for {lookback_days} days; review whether this database is still needed.','location':getattr(database,'location_id',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metrics':metrics,'read_ops':0,'write_ops':0,'delete_ops':0},'scope':{'project_id':project_id}})
     return findings
 
+
+def find_idle_alloydb_instances(instances, monitoring_client, project_id, lookback_days=30, now=None):
+    now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
+    metric_type='alloydb.googleapis.com/instance/postgres/total_connections'
+    findings=[]
+    for instance in instances:
+        name=str(getattr(instance,'name','') or '')
+        if not name: continue
+        parts=name.split('/')
+        if len(parts)<8 or parts[0]!='projects' or parts[2]!='locations' or parts[4]!='clusters' or parts[6]!='instances': continue
+        location,cluster_id,instance_id=parts[3],parts[5],parts[7]
+        query=(f'resource.type = "alloydb.googleapis.com/Instance" AND resource.labels.resource_container = "{project_id}" AND resource.labels.location = "{location}" AND resource.labels.cluster_id = "{cluster_id}" AND resource.labels.instance_id = "{instance_id}" AND metric.type = "{metric_type}"')
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':'ALIGN_MAX'},'view':2})
+        values=[]
+        for ts in series:
+            for point in (getattr(ts,'points',None) or []):
+                value=getattr(point,'value',None)
+                number=getattr(value,'int64_value',None) if value else None
+                if number is not None: values.append(int(number))
+        if len(values)>=lookback_days and all(value==0 for value in values):
+            findings.append({'finding_key':f'gcp:idle-alloydb:{name}','provider':'gcp','resource_id':name,'resource_name':instance_id,'resource_type':'AlloyDBInstance','reason':f'Cloud Monitoring reported zero active and idle connections for {lookback_days} days; review whether this instance is still needed.','location':location,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':metric_type,'datapoints':len(values),'total_connections':0},'scope':{'project_id':project_id}})
+    return findings
+
+
 def find_idle_network_resources(forwarding_rules, routers, monitoring_client, project_id, lookback_days=7, now=None):
     now=now or datetime.now(timezone.utc); end=int(now.timestamp())-300; start=end-lookback_days*86400
     findings=[]
@@ -664,7 +688,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
              storage_client: Any = None, bigquery_client: Any = None,
              global_forwarding_rules_client: Any = None, forwarding_rules_client: Any = None, router_client: Any = None, redis_client: Any = None, redis_cluster_client: Any = None, firestore_client: Any = None,
              billing_client: Any = None, budget_client: Any = None, function_client: Any = None, monitoring_client: Any = None, publisher_client: Any = None, subscriber_client: Any = None,
-             billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None, cloud_sql_client: Any = None) -> list[dict[str, Any]]:
+             billing_export_table: str | None = None, secret_client: Any = None, logging_client: Any = None, cloud_sql_client: Any = None, alloydb_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Google Cloud project."""
     project_id = (project_id or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT") or "").strip()
     if not project_id:
@@ -684,6 +708,8 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
         redis_cluster_client = redis_cluster_client or CloudRedisClusterClient()
         from google.cloud.firestore_admin_v1 import FirestoreAdminClient
         firestore_client = firestore_client or FirestoreAdminClient()
+        from google.cloud.alloydb_v1 import AlloyDBAdminClient
+        alloydb_client = alloydb_client or AlloyDBAdminClient()
         snapshot_client = snapshot_client or compute_v1.SnapshotsClient()
         instance_client = instance_client or compute_v1.InstancesClient()
         region_client = region_client or compute_v1.RegionsClient()
@@ -836,6 +862,12 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             databases=firestore_client.list_databases(request={"parent":f"projects/{project_id}"})
             return find_idle_firestore_databases(databases,monitoring_client,project_id,days)
         _collect(findings,errors,"Firestore database activity metrics",query_idle_firestore_databases)
+    if alloydb_client is not None and monitoring_client is not None:
+        def query_idle_alloydb_instances():
+            days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
+            instances=alloydb_client.list_instances(parent=f"projects/{project_id}/locations/-/clusters/-")
+            return find_idle_alloydb_instances(instances,monitoring_client,project_id,days)
+        _collect(findings,errors,"AlloyDB instance activity metrics",query_idle_alloydb_instances)
     if monitoring_client is not None and global_forwarding_rules_client is not None and forwarding_rules_client is not None and router_client is not None:
         def query_idle_network_resources():
             days=max(1,int(os.getenv("NETWORK_INACTIVITY_DAYS","7")))
