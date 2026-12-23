@@ -286,7 +286,8 @@ def test_run_scan_collects_redis_cluster_activity():
     redis_cluster=SimpleNamespace(list_clusters=lambda **kwargs: [cluster])
     class Metrics:
         def list_time_series(self, request):
-            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
+            assert request["aggregation"]["alignment_period"]["seconds"] == 86400
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0)) for _ in range(7)])]
     disks=SimpleNamespace(list=lambda **kwargs: [])
     addresses=SimpleNamespace(aggregated_list=lambda **kwargs: [])
     findings=run_scan("p",disk_client=disks,address_client=addresses,
@@ -464,8 +465,10 @@ def test_idle_redis_instances_require_returned_connection_metrics():
     instance = SimpleNamespace(name="projects/p/locations/us-central1/instances/cache1")
     class Metrics:
         def list_time_series(self, request):
+            assert request["aggregation"]["alignment_period"]["seconds"] == 86400
+            assert request["aggregation"]["per_series_aligner"] == 11
             return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
-    findings = find_idle_redis_instances([instance], Metrics(), "p", 7, datetime(2026, 12, 1, tzinfo=timezone.utc))
+    findings = find_idle_redis_instances([instance], Metrics(), "p", 1, datetime(2026, 12, 1, tzinfo=timezone.utc))
     assert len(findings) == 1
     assert findings[0]["resource_type"] == "MemorystoreRedis"
 
@@ -477,8 +480,10 @@ def test_idle_redis_clusters_require_returned_maximum_client_metrics():
             assert 'resource.type = "redis.googleapis.com/Cluster"' in request["filter"]
             assert 'resource.labels.location = "us-central1"' in request["filter"]
             assert 'cluster/clients/maximum_connected_clients' in request["filter"]
+            assert request["aggregation"]["alignment_period"]["seconds"] == 86400
+            assert request["aggregation"]["per_series_aligner"] == 11
             return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
-    findings=find_idle_redis_clusters([cluster],Metrics(),"p",7,datetime(2026,12,1,tzinfo=timezone.utc))
+    findings=find_idle_redis_clusters([cluster],Metrics(),"p",1,datetime(2026,12,1,tzinfo=timezone.utc))
     assert len(findings)==1
     assert findings[0]["resource_type"]=="MemorystoreRedisCluster"
     assert findings[0]["evidence"]["maximum_connected_clients"]==0
@@ -488,6 +493,13 @@ def test_idle_redis_clusters_do_not_report_missing_metrics():
     cluster=SimpleNamespace(name="projects/p/locations/us-central1/clusters/cache1")
     class Metrics:
         def list_time_series(self, request): return []
+    assert find_idle_redis_clusters([cluster],Metrics(),"p",7,datetime(2026,12,1,tzinfo=timezone.utc))==[]
+
+def test_idle_redis_clusters_do_not_report_partial_daily_coverage():
+    cluster=SimpleNamespace(name="projects/p/locations/us-central1/clusters/cache1")
+    class Metrics:
+        def list_time_series(self, request):
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
     assert find_idle_redis_clusters([cluster],Metrics(),"p",7,datetime(2026,12,1,tzinfo=timezone.utc))==[]
 
 

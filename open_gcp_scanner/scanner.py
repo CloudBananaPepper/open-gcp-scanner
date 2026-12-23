@@ -543,7 +543,7 @@ def find_idle_redis_instances(instances, monitoring_client, project_id, lookback
         if not name: continue
         instance_id=name.rsplit('/',1)[-1]
         query=f'resource.type = "redis_instance" AND metric.type = "redis.googleapis.com/clients/connected" AND resource.labels.instance_id = "{instance_id}"'
-        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2,'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':11}})
         values=[]
         for ts in series:
             for point in (getattr(ts,'points',None) or []):
@@ -551,8 +551,8 @@ def find_idle_redis_instances(instances, monitoring_client, project_id, lookback
                 number=getattr(value,'int64_value',None) if value else None
                 if number is None and value: number=getattr(value,'double_value',None)
                 if number is not None: values.append(float(number))
-        if values and all(value<1 for value in values):
-            findings.append({'finding_key':f'gcp:idle-memorystore-redis:{name}','provider':'gcp','resource_id':name,'resource_name':instance_id,'resource_type':'MemorystoreRedis','reason':f'Cloud Monitoring reported fewer than one connected client for {lookback_days} days; review whether this cache is still needed.','location':name.split('/locations/')[-1].split('/instances/')[0] if '/locations/' in name else None,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'redis.googleapis.com/clients/connected','average_connected_clients':max(values)},'scope':{'project_id':project_id}})
+        if len(values)>=lookback_days and all(value<1 for value in values):
+            findings.append({'finding_key':f'gcp:idle-memorystore-redis:{name}','provider':'gcp','resource_id':name,'resource_name':instance_id,'resource_type':'MemorystoreRedis','reason':f'Cloud Monitoring reported fewer than one connected client for {lookback_days} days; review whether this cache is still needed.','location':name.split('/locations/')[-1].split('/instances/')[0] if '/locations/' in name else None,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'redis.googleapis.com/clients/connected','average_connected_clients':max(values),'datapoints':len(values)},'scope':{'project_id':project_id}})
     return findings
 
 
@@ -567,15 +567,15 @@ def find_idle_redis_clusters(clusters, monitoring_client, project_id, lookback_d
         if len(parts)<6 or parts[0]!='projects' or parts[2]!='locations' or parts[4]!='clusters': continue
         cluster_id=parts[5]; location=parts[3]
         query=(f'resource.type = "redis.googleapis.com/Cluster" AND resource.labels.resource_container = "{project_id}" AND resource.labels.location = "{location}" AND resource.labels.cluster_id = "{cluster_id}" AND metric.type = "redis.googleapis.com/cluster/clients/maximum_connected_clients"')
-        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2,'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':11}})
         values=[]
         for ts in series:
             for point in (getattr(ts,'points',None) or []):
                 value=getattr(point,'value',None)
                 number=getattr(value,'int64_value',None) if value else None
                 if number is not None: values.append(float(number))
-        if values and all(value<1 for value in values):
-            findings.append({'finding_key':f'gcp:idle-memorystore-redis-cluster:{name}','provider':'gcp','resource_id':name,'resource_name':cluster_id,'resource_type':'MemorystoreRedisCluster','reason':f'Cloud Monitoring reported fewer than one maximum connected client for {lookback_days} days; review whether this cluster is still needed.','location':location,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'redis.googleapis.com/cluster/clients/maximum_connected_clients','maximum_connected_clients':max(values)},'scope':{'project_id':project_id}})
+        if len(values)>=lookback_days and all(value<1 for value in values):
+            findings.append({'finding_key':f'gcp:idle-memorystore-redis-cluster:{name}','provider':'gcp','resource_id':name,'resource_name':cluster_id,'resource_type':'MemorystoreRedisCluster','reason':f'Cloud Monitoring reported fewer than one maximum connected client for {lookback_days} days; review whether this cluster is still needed.','location':location,'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'redis.googleapis.com/cluster/clients/maximum_connected_clients','maximum_connected_clients':max(values),'datapoints':len(values)},'scope':{'project_id':project_id}})
     return findings
 
 
