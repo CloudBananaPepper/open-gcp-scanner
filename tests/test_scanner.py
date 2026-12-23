@@ -456,9 +456,12 @@ def test_idle_network_resources_require_complete_zero_metrics():
     router = SimpleNamespace(id=456, name="router1", self_link="projects/p/regions/us-central1/routers/router1", region="us-central1", nats=[SimpleNamespace(name="nat1")])
     class Metrics:
         def list_time_series(self, request):
+            assert request["aggregation"]["alignment_period"]["seconds"] == 86400
+            assert request["aggregation"]["per_series_aligner"] == 14
             return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
-    findings = find_idle_network_resources([rule], [router], Metrics(), "p", 7, datetime(2026, 12, 1, tzinfo=timezone.utc))
+    findings = find_idle_network_resources([rule], [router], Metrics(), "p", 1, datetime(2026, 12, 1, tzinfo=timezone.utc))
     assert {item["resource_type"] for item in findings} == {"LoadBalancer", "NatGateway"}
+    assert find_idle_network_resources([rule], [router], Metrics(), "p", 7, datetime(2026, 12, 1, tzinfo=timezone.utc)) == []
 
 
 def test_idle_redis_instances_require_returned_connection_metrics():

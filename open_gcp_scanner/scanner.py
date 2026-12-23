@@ -679,13 +679,13 @@ def find_idle_network_resources(forwarding_rules, routers, monitoring_client, pr
     findings=[]
     def values(metric_type, extra_filter):
         query=f'metric.type = "{metric_type}" AND {extra_filter}'
-        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+        series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2,'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':14}})
         return [int(point.value.int64_value) for ts in series for point in (getattr(ts,'points',None) or []) if getattr(getattr(point,'value',None),'int64_value',None) is not None]
     for rule in forwarding_rules:
         name=str(getattr(rule,'name','') or ''); rid=str(getattr(rule,'id','') or '')
         if not name or not rid: continue
         points=values('loadbalancing.googleapis.com/application_lb/request_count',f'resource.type = "gce_forwarding_rule" AND resource.labels.forwarding_rule_id = "{rid}"')
-        if points and all(v==0 for v in points):
+        if len(points)>=lookback_days and all(v==0 for v in points):
             resource=getattr(rule,'self_link',None) or name
             findings.append({'finding_key':f'gcp:idle-load-balancer:{resource}','provider':'gcp','resource_id':resource,'resource_name':name,'resource_type':'LoadBalancer','reason':f'Cloud Monitoring reported zero Application Load Balancer requests for {lookback_days} days.','location':getattr(rule,'region',None) or 'global','estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'request_count':0,'datapoints':len(points)},'scope':{'project_id':project_id}})
     for router in routers:
@@ -696,7 +696,7 @@ def find_idle_network_resources(forwarding_rules, routers, monitoring_client, pr
             if not nat_name: continue
             filt=f'metric.labels.router_id = "{router_id}" AND metric.labels.nat_gateway_name = "{nat_name}"'
             sent=values('compute.googleapis.com/nat/sent_bytes_count',filt); received=values('compute.googleapis.com/nat/received_bytes_count',filt)
-            if sent and received and sum(sent)==0 and sum(received)==0:
+            if len(sent)>=lookback_days and len(received)>=lookback_days and sum(sent)==0 and sum(received)==0:
                 resource=getattr(router,'self_link',None) or router_name
                 findings.append({'finding_key':f'gcp:idle-nat:{resource}:{nat_name}','provider':'gcp','resource_id':resource,'resource_name':nat_name,'resource_type':'NatGateway','reason':f'Cloud Monitoring reported zero sent and received NAT bytes for {lookback_days} days.','location':getattr(router,'region',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'sent_bytes':0,'received_bytes':0},'scope':{'project_id':project_id}})
     return findings
