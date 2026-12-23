@@ -614,7 +614,7 @@ def find_idle_firestore_databases(databases, monitoring_client, project_id, look
         database_id=parts[3]; values_by_metric={}
         for metric_type in metrics:
             query=(f'resource.type = "firestore.googleapis.com/Database" AND resource.labels.resource_container = "{project_id}" AND resource.labels.database_id = "{database_id}" AND metric.type = "{metric_type}"')
-            series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2})
+            series=monitoring_client.list_time_series(request={'name':f'projects/{project_id}','filter':query,'interval':{'start_time':{'seconds':start},'end_time':{'seconds':end}},'view':2,'aggregation':{'alignment_period':{'seconds':86400},'per_series_aligner':'ALIGN_SUM','cross_series_reducer':'REDUCE_SUM','group_by_fields':['resource.labels.resource_container','resource.labels.database_id']}})
             values=[]
             for ts in series:
                 for point in (getattr(ts,'points',None) or []):
@@ -622,7 +622,7 @@ def find_idle_firestore_databases(databases, monitoring_client, project_id, look
                     number=getattr(value,'int64_value',None) if value else None
                     if number is not None: values.append(int(number))
             values_by_metric[metric_type]=values
-        if all(values_by_metric.values()) and all(value==0 for values in values_by_metric.values() for value in values):
+        if all(len(values)>=lookback_days for values in values_by_metric.values()) and all(value==0 for values in values_by_metric.values() for value in values):
             findings.append({'finding_key':f'gcp:idle-firestore:{name}','provider':'gcp','resource_id':name,'resource_name':database_id,'resource_type':'FirestoreDatabase','reason':f'Cloud Monitoring reported zero document reads, writes, and deletes for {lookback_days} days; review whether this database is still needed.','location':getattr(database,'location_id',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metrics':metrics,'read_ops':0,'write_ops':0,'delete_ops':0},'scope':{'project_id':project_id}})
     return findings
 

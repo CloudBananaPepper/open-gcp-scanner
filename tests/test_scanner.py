@@ -317,7 +317,8 @@ def test_run_scan_collects_firestore_database_activity():
     firestore=SimpleNamespace(list_databases=lambda **kwargs: [database])
     class Metrics:
         def list_time_series(self, request):
-            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
+            assert request["aggregation"]["alignment_period"]["seconds"] == 86400
+            return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0)) for _ in range(30)])]
     disks=SimpleNamespace(list=lambda **kwargs: [])
     addresses=SimpleNamespace(aggregated_list=lambda **kwargs: [])
     findings=run_scan("p",disk_client=disks,address_client=addresses,
@@ -527,10 +528,14 @@ def test_idle_firestore_databases_require_zero_read_write_delete_metrics():
     database=SimpleNamespace(name="projects/p/databases/(default)",location_id="us-central")
     class Metrics:
         def list_time_series(self, request):
+            assert request["aggregation"]["alignment_period"]["seconds"] == 86400
+            assert request["aggregation"]["per_series_aligner"] == "ALIGN_SUM"
+            assert request["aggregation"]["cross_series_reducer"] == "REDUCE_SUM"
             return [SimpleNamespace(points=[SimpleNamespace(value=SimpleNamespace(int64_value=0))])]
-    findings=find_idle_firestore_databases([database],Metrics(),"p",30,datetime(2026,12,1,tzinfo=timezone.utc))
+    findings=find_idle_firestore_databases([database],Metrics(),"p",1,datetime(2026,12,1,tzinfo=timezone.utc))
     assert len(findings)==1
     assert findings[0]["resource_type"]=="FirestoreDatabase"
+    assert find_idle_firestore_databases([database],Metrics(),"p",30,datetime(2026,12,1,tzinfo=timezone.utc))==[]
 
 
 def test_idle_firestore_databases_do_not_report_missing_metrics():
