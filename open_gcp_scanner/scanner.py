@@ -578,7 +578,10 @@ def find_monthly_cost_forecasts(rows, project_id, export_table, today=None):
         currency = row.get("currency") if isinstance(row, dict) else row.currency
         cost = row.get("actual_cost") if isinstance(row, dict) else row.actual_cost
         actual = float(cost or 0)
-        findings.append({"finding_key": f"gcp:cost-forecast:{project_id}:{today:%Y-%m}:{currency or "unknown"}", "provider": "gcp", "resource_id": f"{project_id}/forecast/{today:%Y-%m}", "resource_name": "Google Cloud monthly run-rate forecast", "resource_type": "CostForecast", "reason": "Estimated month-end cost extrapolated from completed days.", "location": None, "estimated_monthly_savings": None, "evidence": {"actual_cost_to_date": round(actual, 2), "projected_month_total": round(actual / elapsed * days, 2), "currency": currency, "forecast_basis": "linear_run_rate", "completed_days_observed": elapsed, "days_in_month": days, "actuals_through": today.replace(day=today.day - 1).isoformat(), "billing_export_table": export_table}, "scope": {"project_id": project_id}})
+        projected = actual / elapsed * days
+        period_start = today.replace(day=1).isoformat()
+        period_end = today.replace(day=days).isoformat()
+        findings.append({"finding_key": f"gcp:cost-forecast:{project_id}:{today:%Y-%m}:{currency or "unknown"}", "provider": "gcp", "resource_id": f"{project_id}/forecast/{today:%Y-%m}", "resource_name": "Google Cloud monthly run-rate forecast", "resource_type": "CostForecast", "reason": "Estimated month-end cost extrapolated from completed days.", "location": None, "estimated_monthly_savings": None, "evidence": {"actual_cost_to_date": round(actual, 2), "forecast_cost": round(projected - actual, 2), "projected_month_total": round(projected, 2), "currency": currency, "period_start": period_start, "period_end": period_end, "source": "Google Cloud Billing export", "forecast_basis": "linear_run_rate", "completed_days_observed": elapsed, "days_in_month": days, "actuals_through": today.replace(day=today.day - 1).isoformat(), "billing_export_table": export_table}, "scope": {"project_id": project_id}})
     return findings
 
 def find_service_costs(rows: Iterable[Any], project_id: str, export_table: str,

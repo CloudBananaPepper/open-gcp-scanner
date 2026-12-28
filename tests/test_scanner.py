@@ -98,6 +98,10 @@ def test_find_monthly_cost_forecasts_uses_completed_days_and_month_length():
         "billing-project.costs.export", today=datetime(2026, 12, 11).date())
     assert findings[0]["resource_type"] == "CostForecast"
     assert findings[0]["evidence"]["projected_month_total"] == 372
+    assert findings[0]["evidence"]["forecast_cost"] == 252
+    assert findings[0]["evidence"]["period_start"] == "2026-12-01"
+    assert findings[0]["evidence"]["period_end"] == "2026-12-31"
+    assert findings[0]["evidence"]["source"] == "Google Cloud Billing export"
     assert findings[0]["evidence"]["forecast_basis"] == "linear_run_rate"
     assert findings[0]["evidence"]["completed_days_observed"] == 10
     assert find_monthly_cost_forecasts([], "project-a", "table", today=datetime(2026, 12, 1).date()) == []
