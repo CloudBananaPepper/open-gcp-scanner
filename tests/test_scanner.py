@@ -120,6 +120,59 @@ def test_find_cost_anomalies_compares_yesterday_to_prior_same_weekdays():
     assert findings[0]["evidence"]["impact"] == 80
 
 
+def test_resource_billing_export_query_and_cost_estimates():
+    table = "billing-project.costs.gcp_billing_export_resource_v1_ABC-123"
+    query = scanner.build_resource_cost_query(table)
+    assert "resource.global_name" in query
+    assert "project.id = @project_id" in query
+    assert "usage_start_time" in query
+    findings = [
+        {"resource_type": "PersistentDisk", "resource_id": "https://www.googleapis.com/compute/v1/projects/p/zones/us-west1-a/disks/d1", "evidence": {}},
+        {"resource_type": "DiskSnapshot", "resource_id": "https://www.googleapis.com/compute/v1/projects/p/global/snapshots/s1", "evidence": {}},
+    ]
+    rows = [{"resource_id": "//compute.googleapis.com/projects/123456789/zones/us-west1-a/disks/d1",
+             "currency": "USD", "total_cost": 9.75}]
+    scanner.apply_resource_cost_estimates(findings, rows, table)
+    assert findings[0]["estimated_monthly_savings"] == 9.75
+    assert findings[0]["evidence"]["cost_source"].startswith("GCP detailed billing export")
+    assert findings[1].get("estimated_monthly_savings") is None
+
+
+def test_run_scan_attaches_detailed_resource_cost_to_unattached_disk(monkeypatch):
+    import sys
+    from types import ModuleType
+    bigquery = ModuleType("google.cloud.bigquery")
+    bigquery.QueryJobConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    bigquery.ScalarQueryParameter = lambda *args: SimpleNamespace(args=args)
+    for name in ("google", "google.cloud"):
+        package = ModuleType(name)
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, name, package)
+    monkeypatch.setitem(sys.modules, "google.cloud.bigquery", bigquery)
+    monkeypatch.setenv("GOOGLE_BILLING_RESOURCE_EXPORT_TABLES",
+        "project-a=billing-project.costs.gcp_billing_export_resource_v1_ABC-123")
+    disk = SimpleNamespace(name="disk-1",
+        self_link="https://www.googleapis.com/compute/v1/projects/project-a/zones/us-west1-a/disks/disk-1",
+        users=[], type="pd-ssd")
+    page = SimpleNamespace(items={"zones/us-west1-a": SimpleNamespace(disks=[disk])})
+    client = SimpleNamespace(get_table=lambda _table: SimpleNamespace(location="US"),
+        query=lambda _sql, **_kwargs: SimpleNamespace(result=lambda: [{
+            "resource_id": "//compute.googleapis.com/projects/123456789/zones/us-west1-a/disks/disk-1",
+            "currency": "USD", "total_cost": 12.5}]))
+    findings = run_scan("project-a", disk_client=SimpleNamespace(aggregated_list=lambda **_kwargs: [page]),
+        address_client=SimpleNamespace(aggregated_list=lambda **_kwargs: []), bigquery_client=client)
+    disk_finding = next(item for item in findings if item["resource_type"] == "PersistentDisk")
+    assert disk_finding["estimated_monthly_savings"] == 12.5
+    assert disk_finding["evidence"]["cost_currency"] == "USD"
+
+
+def test_resolve_resource_billing_export_table_mapping(monkeypatch):
+    monkeypatch.setenv("GOOGLE_BILLING_RESOURCE_EXPORT_TABLES",
+        "project-a=billproj.costs.gcp_billing_export_resource_v1_ABC-123")
+    assert scanner.resolve_resource_billing_export_table("project-a").endswith("gcp_billing_export_resource_v1_ABC-123")
+    assert scanner.resolve_resource_billing_export_table("project-b") == ""
+
+
 def test_find_service_costs_includes_currency_and_period():
     findings = find_service_costs([{"service_name": "Compute Engine", "currency": "USD", "total_cost": 72.25}],
                                   "project-a", "billing-project.costs.export")

@@ -214,6 +214,77 @@ def resolve_billing_account_export_tables(configured: str | None = None) -> dict
     return mapping
 
 
+def resolve_resource_billing_export_table(project_id: str, configured: str | None = None) -> str:
+    raw = (configured if configured is not None else os.getenv("GOOGLE_BILLING_RESOURCE_EXPORT_TABLES", "")).strip()
+    if not raw:
+        return ""
+    if "=" not in raw:
+        table = raw
+    else:
+        mapping = {}
+        for entry in raw.split(";"):
+            project, separator, table = entry.strip().partition("=")
+            if not separator or not re.fullmatch(r"[A-Za-z0-9-]+", project):
+                raise ValueError("GOOGLE_BILLING_RESOURCE_EXPORT_TABLES entries must be project-id=project.dataset.detailed-table separated by semicolons.")
+            if project in mapping:
+                raise ValueError(f"Duplicate resource billing export mapping for project {project}.")
+            if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", table):
+                raise ValueError(f"Invalid detailed billing export table for project {project}.")
+            mapping[project] = table
+        table = mapping.get(project_id, "")
+    if table and not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", table):
+        raise ValueError("GOOGLE_BILLING_RESOURCE_EXPORT_TABLES must reference project.dataset.table.")
+    return table
+
+
+def build_resource_cost_query(export_table: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
+        raise ValueError("Detailed billing export table must be project.dataset.table without SQL quoting.")
+    return "".join([
+        "SELECT resource.global_name AS resource_id, currency, ",
+        "SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS total_cost FROM ",
+        chr(96), export_table, chr(96), " WHERE project.id = @project_id ",
+        "AND service.description = 'Compute Engine' AND resource.global_name IS NOT NULL ",
+        "AND usage_start_time >= TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 1 MONTH)) ",
+        "AND usage_start_time < TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH)) ",
+        "GROUP BY resource_id, currency ORDER BY total_cost DESC"])
+
+
+def _compute_resource_key(resource_id):
+    value = str(resource_id or "").casefold()
+    marker = "/projects/"
+    if marker in value:
+        project_and_path = value.split(marker, 1)[1]
+        _, separator, resource_path = project_and_path.partition("/")
+        return resource_path if separator else project_and_path
+    return value.lstrip("/")
+
+
+def apply_resource_cost_estimates(findings, rows, export_table):
+    costs = {}
+    for row in rows:
+        get = row.get if isinstance(row, dict) else lambda key: getattr(row, key, None)
+        resource_id, currency, amount = get("resource_id"), get("currency"), get("total_cost")
+        if resource_id and currency and amount is not None:
+            resource_key = _compute_resource_key(resource_id)
+            costs.setdefault(resource_key, {}).setdefault(str(currency), 0.0)
+            costs[resource_key][str(currency)] += float(amount)
+    for finding in findings:
+        if finding.get("resource_type") not in ("PersistentDisk", "DiskSnapshot"):
+            continue
+        resource_costs = costs.get(_compute_resource_key(finding.get("resource_id")), {})
+        if len(resource_costs) != 1:
+            continue
+        currency, amount = next(iter(resource_costs.items()))
+        if amount <= 0:
+            continue
+        finding["estimated_monthly_savings"] = round(amount, 2)
+        finding.setdefault("evidence", {}).update({
+            "actual_monthly_cost": round(amount, 2), "cost_currency": currency,
+            "cost_period": "previous calendar month", "cost_source": "GCP detailed billing export by resource.global_name",
+            "billing_export_table": export_table})
+
+
 def build_service_cost_query(export_table: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
@@ -1147,6 +1218,27 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                     job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
                     return find_legacy_cud_utilization(job.result(), project_id, export_table)
                 _collect(findings, errors, "Cloud Billing legacy CUD utilization", query_legacy_cud_utilization)
+    if any(f.get("resource_type") in ("PersistentDisk", "DiskSnapshot") for f in findings):
+        try:
+            resource_export_table = resolve_resource_billing_export_table(project_id)
+        except ValueError as exc:
+            resource_export_table = ""
+            errors.append(f"Cloud Billing detailed resource costs: {exc}")
+        if resource_export_table:
+            if bigquery_client is None:
+                errors.append("Cloud Billing detailed resource costs: BigQuery client is unavailable.")
+            else:
+                def query_resource_costs():
+                    from google.cloud import bigquery
+                    table = bigquery_client.get_table(resource_export_table)
+                    sql = build_resource_cost_query(resource_export_table)
+                    config = bigquery.QueryJobConfig(
+                        query_parameters=[bigquery.ScalarQueryParameter("project_id", "STRING", project_id)],
+                        maximum_bytes_billed=10_000_000_000)
+                    job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
+                    apply_resource_cost_estimates(findings, job.result(), resource_export_table)
+                    return []
+                _collect(findings, errors, "Cloud Billing detailed resource costs", query_resource_costs)
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at

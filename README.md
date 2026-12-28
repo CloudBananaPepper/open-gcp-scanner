@@ -21,6 +21,8 @@ export GOOGLE_BILLING_EXPORT_TABLE="billing-project.billing_dataset.gcp_billing_
 
 For projects billed through multiple billing accounts, set `GOOGLE_BILLING_EXPORT_TABLES` to a semicolon-separated project-to-export mapping, for example `project-a=billing-a.costs.gcp_billing_export_v1_A;project-b=billing-b.costs.gcp_billing_export_v1_B`. Each scanned project uses its mapped billing account export. The existing `GOOGLE_BILLING_EXPORT_TABLE` setting remains the single-table fallback.
 
+To attach observed Compute Engine disk and snapshot costs, configure `GOOGLE_BILLING_RESOURCE_EXPORT_TABLES` with project-to-table entries that point to the Detailed usage export, for example `project-a=billing-project.billing_dataset.gcp_billing_export_resource_v1_ACCOUNTID`. The scanner matches `resource.global_name` and reports a last-completed-month cost only when one positive currency is present. Standard exports do not contain the resource field and are not queried for this feature.
+
 To report service costs across all projects in a billing account, set `GOOGLE_BILLING_ACCOUNT_EXPORT_TABLES` to semicolon-separated billing-account-ID-to-export-table entries, for example `123456-ABCDEF-123456=billing-project.billing_dataset.gcp_billing_export_v1_123456-ABCDEF-123456`. Only mapped billing accounts linked to a scanned project are queried. Account-level findings include costs without a project, such as account-level charges, when those rows exist in the export.
 
 ```bash
