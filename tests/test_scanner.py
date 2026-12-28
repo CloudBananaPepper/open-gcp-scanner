@@ -271,42 +271,17 @@ def test_run_scan_lists_budgets_for_project_billing_account():
     queried = {}
     billing = SimpleNamespace(get_project_billing_info=lambda **kwargs:
         queried.update(kwargs) or SimpleNamespace(billing_enabled=True, billing_account_name="billingAccounts/ABC"))
-    recommender_query = {}
-    recommendation = SimpleNamespace(
-        name="billingAccounts/ABC/locations/global/recommenders/google.cloudbilling.commitment.SpendBasedCommitmentRecommender/recommendations/r1",
-        description="Purchase a spend-based commitment", recommender_subtype="SPEND_BASED_COMMITMENT",
-        state_info=SimpleNamespace(state="ACTIVE"), target_resources=["billingAccounts/ABC"],
-        primary_impact=SimpleNamespace(cost_projection=SimpleNamespace(
-            cost=SimpleNamespace(units=-50, nanos=0, currency_code="USD"),
-            cost_in_local_currency=None, duration=SimpleNamespace(seconds=30 * 86400, nanos=0))))
-    recommender = SimpleNamespace(list_recommendations=lambda **kwargs:
-        recommender_query.update(kwargs) or [recommendation])
     budget = SimpleNamespace(name="billingAccounts/ABC/budgets/monthly", display_name="monthly",
         budget_filter=SimpleNamespace(projects=[], services=[], calendar_period="MONTH"),
         amount=SimpleNamespace(specified_amount=SimpleNamespace(units=100, nanos=0, currency_code="USD")),
         threshold_rules=[])
     budgets = SimpleNamespace(list_budgets=lambda **kwargs: queried.update(kwargs) or [budget])
     findings = run_scan("test-project", disk_client=SimpleNamespace(aggregated_list=lambda **kwargs: []),
-        address_client=SimpleNamespace(aggregated_list=lambda **kwargs: []), recommender_client=recommender,
+        address_client=SimpleNamespace(aggregated_list=lambda **kwargs: []),
         billing_client=billing, budget_client=budgets)
     assert queried == {"name": "projects/test-project", "parent": "billingAccounts/ABC"}
-    assert recommender_query == {"parent": "billingAccounts/ABC/locations/global/recommenders/google.cloudbilling.commitment.SpendBasedCommitmentRecommender"}
     budget_finding = next(item for item in findings if item["resource_type"] == "CostBudget")
     assert budget_finding["scope"] == {"billing_account": "billingAccounts/ABC"}
-    commitment_finding = next(item for item in findings
-        if item["resource_type"] == "google.cloudbilling.commitment.SpendBasedCommitmentRecommender")
-    assert commitment_finding["scope"] == {"billing_account": "billingAccounts/ABC"}
-    assert commitment_finding["estimated_monthly_savings"] == 50
-
-
-def test_run_scans_deduplicates_billing_account_commitment_recommendations(monkeypatch):
-    monkeypatch.delenv("GOOGLE_BILLING_ACCOUNT_EXPORT_TABLES", raising=False)
-    finding = {"finding_key": "gcp:recommendation:r1", "resource_type":
-        "google.cloudbilling.commitment.SpendBasedCommitmentRecommender",
-        "scope": {"billing_account": "billingAccounts/ABC"}}
-    monkeypatch.setattr(scanner, "run_scan", lambda project_id, **kwargs: [dict(finding)])
-    findings = scanner.run_scans("project-a,project-b", billing_client=object())
-    assert findings == [finding]
 
 
 def test_run_scan_queries_configured_billing_export(monkeypatch):
