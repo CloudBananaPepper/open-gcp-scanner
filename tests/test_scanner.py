@@ -108,7 +108,13 @@ def test_find_monthly_cost_forecasts_uses_completed_days_and_month_length():
     extended = find_monthly_cost_forecasts([{"currency": "USD", "actual_cost": 120}], "project-a",
         "billing-project.costs.export", today=datetime(2026, 12, 11).date(), horizon_days=30)[0]
     assert extended["evidence"]["period_end"] == "2027-01-10"
-    assert extended["evidence"]["projected_month_total"] == 492
+    assert extended["evidence"]["projected_month_total"] == 372
+    assert extended["evidence"]["projected_period_total"] == 492
+    multi_currency = find_monthly_cost_forecasts(
+        [{"currency": "USD", "actual_cost": 120}, {"currency": "EUR", "actual_cost": 20}],
+        "project-a", "billing-project.costs.export", today=datetime(2026, 12, 11).date(), horizon_days=30)
+    assert len(multi_currency) == 2
+    assert all(finding["evidence"]["period_end"] == "2027-01-10" for finding in multi_currency)
     assert scanner.cost_forecast_period(datetime(2026, 12, 11).date(), 30)[1] == datetime(2027, 1, 10).date()
     with pytest.raises(ValueError):
         scanner.cost_forecast_period(datetime(2026, 12, 11).date(), 0)
