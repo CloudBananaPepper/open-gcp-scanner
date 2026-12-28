@@ -1069,14 +1069,28 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 _collect(findings, errors, f"Compute resource commitments ({region})",
                     lambda region=region: find_resource_commitments(
                         commitments_client.list(project=project_id, region=region), project_id, region))
-    if billing_client is not None and budget_client is not None:
-        def load_budgets():
+    if billing_client is not None:
+        billing_account = None
+        try:
             info = billing_client.get_project_billing_info(name=f"projects/{project_id}")
-            billing_account = getattr(info, "billing_account_name", None)
-            if not getattr(info, "billing_enabled", False) or not billing_account:
-                return []
-            return find_budgets(budget_client.list_budgets(parent=billing_account), project_id)
-        _collect(findings, errors, "Cloud Billing budgets", load_budgets)
+            if getattr(info, "billing_enabled", False):
+                billing_account = getattr(info, "billing_account_name", None)
+        except Exception as exc:
+            errors.append(f"Cloud Billing account lookup: {exc}")
+        if billing_account and budget_client is not None:
+            _collect(findings, errors, "Cloud Billing budgets",
+                lambda: find_budgets(budget_client.list_budgets(parent=billing_account), project_id))
+        if billing_account and recommender_client is not None:
+            def query_spend_based_commitment_recommendations():
+                parent = (f"{billing_account}/locations/global/recommenders/"
+                          "google.cloudbilling.commitment.SpendBasedCommitmentRecommender")
+                recommendations = recommender_client.list_recommendations(parent=parent)
+                result = find_cost_recommendations(recommendations, "global")
+                for finding in result:
+                    finding["scope"] = {"billing_account": billing_account}
+                return result
+            _collect(findings, errors, "Cloud Billing spend-based commitment recommendations",
+                     query_spend_based_commitment_recommendations)
     if publisher_client is not None and subscriber_client is not None and monitoring_client is not None:
         def query_idle_pubsub():
             days=max(1,int(os.getenv("MESSAGE_INACTIVITY_DAYS","30")))
@@ -1300,11 +1314,17 @@ def run_scans(project_ids: str | None = None, *, billing_client: Any = None,
                 errors.append(f"Billing account service cost setup: {exc}")
     unique_findings = []
     seen_budgets = set()
+    seen_billing_recommendations = set()
     for finding in findings:
         key = finding.get("finding_key")
         if finding.get("resource_type") == "CostBudget":
             if key in seen_budgets:
                 continue
             seen_budgets.add(key)
+        if (finding.get("scope", {}).get("billing_account")
+                and finding.get("resource_type") == "google.cloudbilling.commitment.SpendBasedCommitmentRecommender"):
+            if key in seen_billing_recommendations:
+                continue
+            seen_billing_recommendations.add(key)
         unique_findings.append(finding)
     return ScanFindings(unique_findings, errors=errors)
