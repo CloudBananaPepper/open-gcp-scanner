@@ -568,20 +568,35 @@ def find_cost_anomalies(rows, project_id, export_table, today=None, minimum_impa
     return findings
 
 
-def find_monthly_cost_forecasts(rows, project_id, export_table, today=None):
+
+def cost_forecast_period(today=None, horizon_days=None):
+    today = today or datetime.now(timezone.utc).date()
+    start = today.replace(day=1)
+    if horizon_days is None:
+        end = today.replace(day=calendar.monthrange(today.year, today.month)[1])
+    else:
+        horizon_days = int(horizon_days)
+        if not 1 <= horizon_days <= 365:
+            raise ValueError("COST_FORECAST_HORIZON_DAYS must be between 1 and 365.")
+        end = today + timedelta(days=horizon_days)
+    return start, end
+
+def find_monthly_cost_forecasts(rows, project_id, export_table, today=None, horizon_days=None):
     today = today or datetime.now(timezone.utc).date()
     elapsed = today.day - 1
     if elapsed < 1: return []
+    _, period_end = cost_forecast_period(today, horizon_days)
+    period_days = (period_end - today.replace(day=1)).days + 1
     days = calendar.monthrange(today.year, today.month)[1]
     findings = []
     for row in rows:
         currency = row.get("currency") if isinstance(row, dict) else row.currency
         cost = row.get("actual_cost") if isinstance(row, dict) else row.actual_cost
         actual = float(cost or 0)
-        projected = actual / elapsed * days
+        projected = actual / elapsed * period_days
         period_start = today.replace(day=1).isoformat()
-        period_end = today.replace(day=days).isoformat()
-        findings.append({"finding_key": f"gcp:cost-forecast:{project_id}:{today:%Y-%m}:{currency or "unknown"}", "provider": "gcp", "resource_id": f"{project_id}/forecast/{today:%Y-%m}", "resource_name": "Google Cloud monthly run-rate forecast", "resource_type": "CostForecast", "reason": "Estimated month-end cost extrapolated from completed days.", "location": None, "estimated_monthly_savings": None, "evidence": {"actual_cost_to_date": round(actual, 2), "forecast_cost": round(projected - actual, 2), "projected_month_total": round(projected, 2), "currency": currency, "period_start": period_start, "period_end": period_end, "source": "Google Cloud Billing export", "forecast_basis": "linear_run_rate", "completed_days_observed": elapsed, "days_in_month": days, "actuals_through": today.replace(day=today.day - 1).isoformat(), "billing_export_table": export_table}, "scope": {"project_id": project_id}})
+        period_end = period_end.isoformat()
+        findings.append({"finding_key": f"gcp:cost-forecast:{project_id}:{today:%Y-%m}:{currency or "unknown"}", "provider": "gcp", "resource_id": f"{project_id}/forecast/{today:%Y-%m}", "resource_name": "Google Cloud monthly run-rate forecast", "resource_type": "CostForecast", "reason": "Estimated month-end cost extrapolated from completed days.", "location": None, "estimated_monthly_savings": None, "evidence": {"actual_cost_to_date": round(actual, 2), "forecast_cost": round(projected - actual, 2), "projected_month_total": round(projected, 2), "projected_period_total": round(projected, 2), "currency": currency, "period_start": period_start, "period_end": period_end, "source": "Google Cloud Billing export", "forecast_basis": "linear_run_rate", "completed_days_observed": elapsed, "days_in_month": days, "forecast_period_days": period_days, "actuals_through": today.replace(day=today.day - 1).isoformat(), "billing_export_table": export_table}, "scope": {"project_id": project_id}})
     return findings
 
 def find_service_costs(rows: Iterable[Any], project_id: str, export_table: str,
@@ -1275,7 +1290,9 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
                 sql = build_monthly_forecast_query(export_table)
                 config = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter("project_id", "STRING", project_id)], maximum_bytes_billed=10_000_000_000)
                 job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
-                return find_monthly_cost_forecasts(job.result(), project_id, export_table)
+                configured_horizon = os.getenv("COST_FORECAST_HORIZON_DAYS", "").strip()
+                return find_monthly_cost_forecasts(job.result(), project_id, export_table,
+                    horizon_days=int(configured_horizon) if configured_horizon else None)
             _collect(findings, errors, "Cloud Billing monthly run-rate forecast", query_monthly_forecast)
             def query_cost_anomalies():
                 from google.cloud import bigquery

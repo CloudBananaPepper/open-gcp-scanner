@@ -98,12 +98,20 @@ def test_find_monthly_cost_forecasts_uses_completed_days_and_month_length():
         "billing-project.costs.export", today=datetime(2026, 12, 11).date())
     assert findings[0]["resource_type"] == "CostForecast"
     assert findings[0]["evidence"]["projected_month_total"] == 372
+    assert findings[0]["evidence"]["projected_period_total"] == 372
     assert findings[0]["evidence"]["forecast_cost"] == 252
     assert findings[0]["evidence"]["period_start"] == "2026-12-01"
     assert findings[0]["evidence"]["period_end"] == "2026-12-31"
     assert findings[0]["evidence"]["source"] == "Google Cloud Billing export"
     assert findings[0]["evidence"]["forecast_basis"] == "linear_run_rate"
     assert findings[0]["evidence"]["completed_days_observed"] == 10
+    extended = find_monthly_cost_forecasts([{"currency": "USD", "actual_cost": 120}], "project-a",
+        "billing-project.costs.export", today=datetime(2026, 12, 11).date(), horizon_days=30)[0]
+    assert extended["evidence"]["period_end"] == "2027-01-10"
+    assert extended["evidence"]["projected_month_total"] == 492
+    assert scanner.cost_forecast_period(datetime(2026, 12, 11).date(), 30)[1] == datetime(2027, 1, 10).date()
+    with pytest.raises(ValueError):
+        scanner.cost_forecast_period(datetime(2026, 12, 11).date(), 0)
     assert find_monthly_cost_forecasts([], "project-a", "table", today=datetime(2026, 12, 1).date()) == []
 
 def test_cost_anomaly_query_validates_export_table():
