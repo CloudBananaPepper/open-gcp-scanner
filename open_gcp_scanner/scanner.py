@@ -409,9 +409,39 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
         amount_value = None
         if money is not None:
             amount_value = float(getattr(money, "units", 0) or 0) + float(getattr(money, "nanos", 0) or 0) / 1_000_000_000
-        thresholds = [round(float(rule.threshold_percent) * 100, 2)
-                      for rule in (getattr(budget, "threshold_rules", None) or [])
-                      if getattr(rule, "threshold_percent", None) is not None]
+        threshold_rules = []
+        for rule in (getattr(budget, "threshold_rules", None) or []):
+            threshold = getattr(rule, "threshold_percent", None)
+            if threshold is None:
+                continue
+            basis = getattr(rule, "spend_basis", None)
+            if isinstance(basis, int):
+                basis = {0: "BASIS_UNSPECIFIED", 1: "CURRENT_SPEND", 2: "FORECASTED_SPEND"}.get(basis, str(basis))
+            elif basis is not None:
+                basis = getattr(basis, "name", str(basis)).split(".")[-1]
+            threshold_rules.append({"threshold_percent": round(float(threshold) * 100, 2), "spend_basis": basis})
+        thresholds = sorted(rule["threshold_percent"] for rule in threshold_rules)
+        forecast_thresholds = sorted(rule["threshold_percent"] for rule in threshold_rules
+                                     if rule["spend_basis"] == "FORECASTED_SPEND")
+        credit_treatment = getattr(budget_filter, "credit_types_treatment", None)
+        if isinstance(credit_treatment, int):
+            credit_treatment = {0: "CREDIT_TYPES_TREATMENT_UNSPECIFIED", 1: "INCLUDE_ALL_CREDITS",
+                                2: "EXCLUDE_ALL_CREDITS", 3: "INCLUDE_SPECIFIED_CREDITS"}.get(credit_treatment, str(credit_treatment))
+        elif credit_treatment is not None:
+            credit_treatment = getattr(credit_treatment, "name", str(credit_treatment)).split(".")[-1]
+        calendar_period = getattr(budget_filter, "calendar_period", None)
+        if isinstance(calendar_period, int):
+            calendar_period = {0: "CALENDAR_PERIOD_UNSPECIFIED", 1: "MONTH", 2: "QUARTER", 3: "YEAR"}.get(calendar_period, str(calendar_period))
+        elif calendar_period is not None:
+            calendar_period = getattr(calendar_period, "name", str(calendar_period)).split(".")[-1]
+        custom_period = getattr(budget_filter, "custom_period", None)
+        start_date = getattr(custom_period, "start_date", None)
+        end_date = getattr(custom_period, "end_date", None)
+        def format_date(value):
+            if value is None:
+                return None
+            year, month, day = (getattr(value, part, None) for part in ("year", "month", "day"))
+            return f"{int(year):04d}-{int(month):02d}-{int(day):02d}" if year is not None and month is not None and day is not None else str(value)
         budget_id = getattr(budget, "name", None) or getattr(budget, "display_name", None) or "unknown"
         billing_account = budget_id.split("/budgets/")[0] if "/budgets/" in budget_id else None
         findings.append({"finding_key": f"gcp:budget:{budget_id}", "provider": "gcp",
@@ -421,9 +451,16 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
             "evidence": {"budget_amount": amount_value,
                 "amount_currency": getattr(money, "currency_code", None) if money else None,
                 "amount_basis": "specified" if getattr(amount, "specified_amount", None) else "last_period" if money else None,
-                "calendar_period": getattr(budget_filter, "calendar_period", None),
-                "projects": projects, "services": list(getattr(budget_filter, "services", None) or []),
-                "alert_thresholds_percent": sorted(thresholds), "billing_account": billing_account},
+                "calendar_period": calendar_period,
+                "custom_period_start": format_date(start_date), "custom_period_end": format_date(end_date),
+                "projects": projects,
+                "resource_ancestors": list(getattr(budget_filter, "resource_ancestors", None) or []),
+                "services": list(getattr(budget_filter, "services", None) or []),
+                "credit_types_treatment": credit_treatment,
+                "credit_types": list(getattr(budget_filter, "credit_types", None) or []),
+                "alert_thresholds_percent": sorted(thresholds), "threshold_rules": threshold_rules,
+                "forecasted_spend_thresholds_percent": forecast_thresholds,
+                "billing_account": billing_account},
             "scope": {"billing_account": billing_account}})
     return findings
 

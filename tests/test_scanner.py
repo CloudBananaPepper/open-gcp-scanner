@@ -133,15 +133,36 @@ def test_find_service_costs_includes_currency_and_period():
 def test_find_budgets_preserves_scope_filters_and_thresholds():
     budget = SimpleNamespace(name="billingAccounts/ABC/budgets/monthly", display_name="monthly",
         budget_filter=SimpleNamespace(projects=["projects/test-project"], services=["services/compute.googleapis.com"],
-                                      calendar_period="MONTH"),
+                                      calendar_period=1),
         amount=SimpleNamespace(specified_amount=SimpleNamespace(units=250, nanos=500000000, currency_code="USD")),
         threshold_rules=[SimpleNamespace(threshold_percent=0.9), SimpleNamespace(threshold_percent=0.5)])
     finding = find_budgets([budget], "test-project")[0]
     assert finding["resource_type"] == "CostBudget"
     assert finding["evidence"]["budget_amount"] == 250.5
+    assert finding["evidence"]["calendar_period"] == "MONTH"
     assert finding["evidence"]["alert_thresholds_percent"] == [50.0, 90.0]
     assert finding["scope"] == {"billing_account": "billingAccounts/ABC"}
     assert find_budgets([budget], "other-project") == []
+
+
+def test_find_budgets_preserves_custom_period_and_forecast_threshold_basis():
+    budget = SimpleNamespace(name="billingAccounts/ABC/budgets/custom", display_name="custom",
+        budget_filter=SimpleNamespace(projects=["projects/test-project"], services=["services/a"],
+            resource_ancestors=["folders/42"], calendar_period=None,
+            custom_period=SimpleNamespace(start_date=SimpleNamespace(year=2026, month=1, day=15),
+                                          end_date=SimpleNamespace(year=2026, month=6, day=30)),
+            credit_types_treatment=3, credit_types=["SUSTAINED_USAGE_DISCOUNT"]),
+        amount=SimpleNamespace(specified_amount=SimpleNamespace(units=400, nanos=0, currency_code="USD")),
+        threshold_rules=[SimpleNamespace(threshold_percent=0.8, spend_basis=1),
+                         SimpleNamespace(threshold_percent=1.0, spend_basis=2)])
+    finding = find_budgets([budget], "test-project")[0]
+    evidence = finding["evidence"]
+    assert evidence["custom_period_start"] == "2026-01-15"
+    assert evidence["custom_period_end"] == "2026-06-30"
+    assert evidence["resource_ancestors"] == ["folders/42"]
+    assert evidence["credit_types_treatment"] == "INCLUDE_SPECIFIED_CREDITS"
+    assert evidence["forecasted_spend_thresholds_percent"] == [100.0]
+    assert evidence["threshold_rules"][0]["spend_basis"] == "CURRENT_SPEND"
 
 
 def test_run_scan_lists_budgets_for_project_billing_account():
