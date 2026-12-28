@@ -267,6 +267,31 @@ def test_find_budgets_preserves_custom_period_and_forecast_threshold_basis():
     assert evidence["threshold_rules"][0]["spend_basis"] == "CURRENT_SPEND"
 
 
+
+def test_budget_actual_spend_query_applies_credit_and_service_filters():
+    sql=scanner.build_budget_actual_spend_query("bill.costs.export","INCLUDE_SPECIFIED_CREDITS")
+    assert "credit.type IN UNNEST(@credit_types)" in sql
+    assert "service.id IN UNNEST(@service_ids)" in sql
+    assert "DATE(usage_start_time) BETWEEN @start_date AND @end_date" in sql
+    assert "SUM(cost)" in scanner.build_budget_actual_spend_query("bill.costs.export","EXCLUDE_ALL_CREDITS")
+    with pytest.raises(ValueError):
+        scanner.build_budget_actual_spend_query("bill.costs;DROP")
+
+
+def test_budget_period_bounds_and_spend_projection():
+    evidence={"calendar_period":"MONTH","amount_currency":"USD","budget_amount":100}
+    start,end,period_end=scanner.budget_period_bounds(evidence,datetime(2026,12,28).date())
+    assert start.isoformat()=="2026-12-01"
+    assert end.isoformat()=="2026-12-27"
+    assert period_end.isoformat()=="2026-12-31"
+    finding={"evidence":dict(evidence)}
+    scanner.apply_budget_actual_spend(finding,[{"currency":"USD","actual_spend":25}],
+        "bill.costs.export",start,end,period_end)
+    assert finding["evidence"]["actual_spend"]==25
+    assert finding["evidence"]["actual_spend_percent"]==25
+    assert finding["evidence"]["forecasted_spend"]==round(25/27*31,2)
+
+
 def test_run_scan_lists_budgets_for_project_billing_account():
     queried = {}
     billing = SimpleNamespace(get_project_billing_info=lambda **kwargs:
@@ -282,6 +307,45 @@ def test_run_scan_lists_budgets_for_project_billing_account():
     assert queried == {"name": "projects/test-project", "parent": "billingAccounts/ABC"}
     budget_finding = next(item for item in findings if item["resource_type"] == "CostBudget")
     assert budget_finding["scope"] == {"billing_account": "billingAccounts/ABC"}
+
+
+
+def test_run_scan_enriches_single_project_budget_from_billing_export(monkeypatch):
+    import sys
+    from types import ModuleType
+    bigquery=ModuleType("google.cloud.bigquery")
+    bigquery.QueryJobConfig=lambda **kwargs:SimpleNamespace(**kwargs)
+    bigquery.ScalarQueryParameter=lambda *args:SimpleNamespace(args=args)
+    bigquery.ArrayQueryParameter=lambda *args:SimpleNamespace(args=args)
+    for name in ("google","google.cloud"):
+        package=ModuleType(name); package.__path__=[]; monkeypatch.setitem(sys.modules,name,package)
+    monkeypatch.setitem(sys.modules,"google.cloud.bigquery",bigquery)
+    budget=SimpleNamespace(name="billingAccounts/ABC/budgets/project",display_name="project budget",
+        budget_filter=SimpleNamespace(projects=["projects/test-project"],services=["services/svc-1"],
+            resource_ancestors=[],subaccounts=[],calendar_period="MONTH",custom_period=None,
+            credit_types_treatment=3,credit_types=["PROMOTION"]),
+        amount=SimpleNamespace(specified_amount=SimpleNamespace(units=200,nanos=0,currency_code="USD")),
+        threshold_rules=[])
+    billing=SimpleNamespace(get_project_billing_info=lambda **kwargs:
+        SimpleNamespace(billing_enabled=True,billing_account_name="billingAccounts/ABC"))
+    budgets=SimpleNamespace(list_budgets=lambda **kwargs:[budget])
+    captured=[]
+    def query(sql,**kwargs):
+        captured.append((sql,kwargs))
+        rows=[{"currency":"USD","actual_spend":40}] if "AS actual_spend" in sql else []
+        return SimpleNamespace(result=lambda:rows)
+    client=SimpleNamespace(get_table=lambda name:SimpleNamespace(location="US"),query=query)
+    findings=run_scan("test-project",disk_client=SimpleNamespace(aggregated_list=lambda **kwargs:[]),
+        address_client=SimpleNamespace(aggregated_list=lambda **kwargs:[]),billing_client=billing,
+        budget_client=budgets,bigquery_client=client,billing_export_table="bill.costs.export")
+    finding=next(item for item in findings if item["resource_type"]=="CostBudget")
+    assert finding["evidence"]["actual_spend"]==40
+    assert finding["evidence"]["actual_spend_percent"]==20
+    sql,kwargs=next(item for item in captured if "AS actual_spend" in item[0])
+    assert "service.id IN UNNEST(@service_ids)" in sql
+    values=[parameter.args for parameter in kwargs["job_config"].query_parameters]
+    assert ("service_ids","STRING",["svc-1"]) in values
+    assert ("credit_types","STRING",["PROMOTION"]) in values
 
 
 def test_run_scan_queries_configured_billing_export(monkeypatch):

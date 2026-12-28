@@ -3,7 +3,7 @@ from __future__ import annotations
 import calendar
 import os
 import re
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from typing import Any, Iterable
 
 
@@ -316,6 +316,106 @@ def build_monthly_forecast_query(export_table: str) -> str:
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
     return "".join(["SELECT currency, SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS actual_cost FROM ", chr(96), export_table, chr(96), " WHERE project.id = @project_id AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) AND usage_start_time < TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), DAY) GROUP BY currency"])
 
+
+def build_budget_actual_spend_query(export_table, credit_types_treatment=None):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
+        raise ValueError("Invalid billing export table.")
+    treatment=(credit_types_treatment or "INCLUDE_ALL_CREDITS").upper()
+    if treatment == "EXCLUDE_ALL_CREDITS": spend="SUM(cost)"
+    elif treatment == "INCLUDE_SPECIFIED_CREDITS":
+        spend="SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit WHERE credit.type IN UNNEST(@credit_types)), 0))"
+    elif treatment in ("INCLUDE_ALL_CREDITS", "CREDIT_TYPES_TREATMENT_UNSPECIFIED"):
+        spend="SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0))"
+    else: raise ValueError("Unsupported budget credit types treatment.")
+    return "".join(["SELECT currency, ",spend," AS actual_spend FROM ",chr(96),export_table,chr(96),
+        " WHERE project.id = @project_id AND DATE(usage_start_time) BETWEEN @start_date AND @end_date",
+        " AND (@service_filter_disabled OR service.id IN UNNEST(@service_ids)) GROUP BY currency"])
+
+
+
+def budget_period_bounds(evidence, today=None):
+    today=today or datetime.now(timezone.utc).date(); completed=today-timedelta(days=1)
+    period=evidence.get("calendar_period")
+    if period == "MONTH":
+        start=today.replace(day=1); end=date(today.year,today.month,calendar.monthrange(today.year,today.month)[1])
+    elif period == "QUARTER":
+        month=((today.month-1)//3)*3+1; start=date(today.year,month,1); end_month=month+2
+        end=date(today.year,end_month,calendar.monthrange(today.year,end_month)[1])
+    elif period == "YEAR": start=date(today.year,1,1); end=date(today.year,12,31)
+    elif evidence.get("custom_period_start"):
+        try:
+            start=date.fromisoformat(evidence["custom_period_start"])
+            end=date.fromisoformat(evidence["custom_period_end"]) if evidence.get("custom_period_end") else None
+        except (TypeError,ValueError): return None
+    else: return None
+    if start>completed: return None
+    actual_end=min(end or completed,completed)
+    if actual_end<start: return None
+    return start,actual_end,end
+
+
+def apply_budget_actual_spend(finding, rows, export_table, period_start, actual_end, period_end):
+    evidence=finding.setdefault("evidence",{}); budget_currency=evidence.get("amount_currency"); parsed=[]
+    for row in rows:
+        get=row.get if isinstance(row,dict) else lambda key:getattr(row,key,None)
+        if get("currency") and get("actual_spend") is not None:
+            parsed.append((str(get("currency")),float(get("actual_spend"))))
+    currencies={currency for currency,_ in parsed}
+    if budget_currency:
+        if any(currency!=str(budget_currency) for currency,_ in parsed): return
+        currency=str(budget_currency)
+    elif len(currencies)==1: currency=next(iter(currencies))
+    else: return
+    actual=sum(value for curr,value in parsed if curr==currency)
+    evidence.update({"actual_spend":round(actual,2),"actual_spend_currency":currency,
+        "actual_spend_through":actual_end.isoformat(),"actual_spend_source":"Google Cloud Billing export",
+        "billing_export_table":export_table})
+    amount=evidence.get("budget_amount")
+    if amount is not None and float(amount)>0: evidence["actual_spend_percent"]=round(actual/float(amount)*100,2)
+    if period_end and actual_end<period_end:
+        elapsed=(actual_end-period_start).days+1; period_days=(period_end-period_start).days+1
+        if elapsed>0:
+            evidence.update({"forecasted_spend":round(actual/elapsed*period_days,2),
+                "forecast_basis":"linear run-rate from completed billing days",
+                "forecast_days_observed":elapsed,"forecast_period_days":period_days})
+
+
+
+def enrich_project_budget_actual_spend(findings, project_id, export_table, bigquery_client):
+    errors=[]
+    for finding in findings:
+        if finding.get("resource_type") != "CostBudget": continue
+        evidence=finding.get("evidence",{}); projects=evidence.get("projects",[])
+        if (len(projects)!=1 or projects[0] not in (project_id,f"projects/{project_id}")
+                or evidence.get("resource_ancestors") or evidence.get("subaccounts") or evidence.get("labels")):
+            continue
+        bounds=budget_period_bounds(evidence)
+        if bounds is None: continue
+        start,end,period_end=bounds
+        try:
+            from google.cloud import bigquery
+            services=[str(value).removeprefix("services/") for value in evidence.get("services",[])]
+            credit_types=evidence.get("credit_types",[])
+            treatment=evidence.get("credit_types_treatment")
+            sql=build_budget_actual_spend_query(export_table,treatment)
+            parameters=[
+                bigquery.ScalarQueryParameter("project_id","STRING",project_id),
+                bigquery.ScalarQueryParameter("start_date","DATE",start),
+                bigquery.ScalarQueryParameter("end_date","DATE",end),
+                bigquery.ScalarQueryParameter("service_filter_disabled","BOOL",not bool(services)),
+                bigquery.ArrayQueryParameter("service_ids","STRING",services),
+            ]
+            if treatment=="INCLUDE_SPECIFIED_CREDITS":
+                parameters.append(bigquery.ArrayQueryParameter("credit_types","STRING",credit_types))
+            table=bigquery_client.get_table(export_table)
+            config=bigquery.QueryJobConfig(query_parameters=parameters,maximum_bytes_billed=10_000_000_000)
+            job=bigquery_client.query(sql,job_config=config,location=getattr(table,"location",None))
+            apply_budget_actual_spend(finding,job.result(),export_table,start,end,period_end)
+        except Exception as exc:
+            errors.append(f"Cloud Billing project budget actual spend {finding.get('resource_id')}: {exc}")
+    return errors
+
+
 def build_commitment_coverage_query(export_table):
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
@@ -580,10 +680,12 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
                 "calendar_period": calendar_period,
                 "custom_period_start": format_date(start_date), "custom_period_end": format_date(end_date),
                 "projects": projects,
+                "labels": list(getattr(budget_filter, "labels", None) or []),
                 "resource_ancestors": list(getattr(budget_filter, "resource_ancestors", None) or []),
                 "services": list(getattr(budget_filter, "services", None) or []),
                 "credit_types_treatment": credit_treatment,
                 "credit_types": list(getattr(budget_filter, "credit_types", None) or []),
+                "subaccounts": list(getattr(budget_filter, "subaccounts", None) or []),
                 "alert_thresholds_percent": sorted(thresholds), "threshold_rules": threshold_rules,
                 "forecasted_spend_thresholds_percent": forecast_thresholds,
                 "billing_account": billing_account},
@@ -1162,6 +1264,7 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
             errors.append("Cloud Billing export costs: BigQuery client is unavailable.")
         else:
             _collect(findings, errors, "Cloud Billing export costs", query_service_costs)
+            errors.extend(enrich_project_budget_actual_spend(findings, project_id, export_table, bigquery_client))
             def query_monthly_forecast():
                 if datetime.now(timezone.utc).day < 2: return []
                 from google.cloud import bigquery
