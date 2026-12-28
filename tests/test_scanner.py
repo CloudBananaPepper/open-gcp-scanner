@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 from open_gcp_scanner import scanner, cli
-from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, resolve_billing_export_table, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_idle_firestore_databases, find_idle_alloydb_instances, find_idle_spanner_databases, find_idle_bigtable_tables, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
+from open_gcp_scanner.scanner import find_orphaned_snapshots, find_stale_snapshots, find_cost_recommendations, find_budgets, find_service_costs, resolve_billing_account_export_tables, build_billing_account_service_cost_query, find_billing_account_service_costs, build_service_cost_query, build_monthly_forecast_query, find_monthly_cost_forecasts, resolve_billing_export_table, build_cost_anomaly_query, build_cud_utilization_query, find_cud_utilization, build_legacy_cud_utilization_query, find_legacy_cud_utilization, find_resource_commitments, find_cost_anomalies, find_unattached_disks, find_unused_external_addresses, find_empty_buckets, find_inactive_functions, find_idle_pubsub_resources, find_idle_network_resources, find_idle_redis_instances, find_idle_redis_clusters, find_idle_firestore_databases, find_idle_alloydb_instances, find_idle_spanner_databases, find_idle_bigtable_tables, find_low_cpu_instances, find_unused_secrets, find_idle_cloud_sql_instances, run_scan
 
 
 def page(**resources):
@@ -128,6 +128,54 @@ def test_find_service_costs_includes_currency_and_period():
     assert findings[0]["evidence"]["currency"] == "USD"
     assert findings[0]["evidence"]["period"] == "previous calendar month"
     assert findings[0]["scope"] == {"project_id": "project-a"}
+
+
+
+def test_billing_account_export_mapping_query_and_findings():
+    mapping = resolve_billing_account_export_tables("billingAccounts/ABC-123=billproj.costs.gcp_billing_export_v1_ABC-123")
+    assert mapping == {"ABC-123": "billproj.costs.gcp_billing_export_v1_ABC-123"}
+    query = build_billing_account_service_cost_query("billproj.costs.gcp_billing_export_v1_ABC-123")
+    assert build_service_cost_query("billproj.costs.gcp_billing_export_v1_ABC-123")
+    assert "billing_account_id = @billing_account_id" in query
+    assert "project.id = @project_id" not in query
+    findings = find_billing_account_service_costs(
+        [{"service_name": "Compute Engine", "currency": "USD", "total_cost": 25.5}],
+        "ABC-123", "billproj.costs.gcp_billing_export_v1_ABC-123")
+    assert findings[0]["resource_type"] == "BillingAccountServiceCost"
+    assert findings[0]["scope"] == {"billing_account": "billingAccounts/ABC-123"}
+    assert findings[0]["evidence"]["cost"] == 25.5
+
+
+def test_run_scans_aggregates_shared_billing_account_once(monkeypatch):
+    import sys
+    from types import ModuleType
+    bigquery = ModuleType("google.cloud.bigquery")
+    bigquery.QueryJobConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    bigquery.ScalarQueryParameter = lambda *args: SimpleNamespace(args=args)
+    for name in ("google", "google.cloud"):
+        package = ModuleType(name)
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, name, package)
+    monkeypatch.setitem(sys.modules, "google.cloud.bigquery", bigquery)
+    monkeypatch.setenv("GOOGLE_BILLING_ACCOUNT_EXPORT_TABLES", "ABC=billproj.costs.export")
+    monkeypatch.setattr(scanner, "run_scan", lambda project_id, **kwargs: [])
+    class Billing:
+        def get_project_billing_info(self, name):
+            assert name in ("projects/p1", "projects/p2")
+            return SimpleNamespace(billing_account_name="billingAccounts/ABC")
+    class BigQuery:
+        queries = []
+        def get_table(self, table):
+            assert table == "billproj.costs.export"
+            return SimpleNamespace(location="US")
+        def query(self, sql, **kwargs):
+            self.queries.append((sql, kwargs))
+            return SimpleNamespace(result=lambda: [{"service_name": "Compute Engine", "currency": "USD", "total_cost": 40}])
+    bq = BigQuery()
+    findings = scanner.run_scans("p1,p2", billing_client=Billing(), bigquery_client=bq)
+    account_costs = [item for item in findings if item["resource_type"] == "BillingAccountServiceCost"]
+    assert len(account_costs) == 1
+    assert len(bq.queries) == 1
 
 
 def test_find_budgets_preserves_scope_filters_and_thresholds():

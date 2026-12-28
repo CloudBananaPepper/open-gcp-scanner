@@ -187,7 +187,7 @@ def resolve_billing_export_table(project_id: str, configured: str | None = None)
             raise ValueError("GOOGLE_BILLING_EXPORT_TABLES entries must be project-id=project.dataset.table separated by semicolons.")
         if project in mapping:
             raise ValueError(f"Duplicate billing export mapping for project {project}.")
-        if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", table):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", table):
             raise ValueError(f"Invalid BigQuery billing export table for project {project}.")
         mapping[project] = table
     if project_id not in mapping:
@@ -195,8 +195,27 @@ def resolve_billing_export_table(project_id: str, configured: str | None = None)
     return mapping[project_id]
 
 
+
+def resolve_billing_account_export_tables(configured: str | None = None) -> dict[str, str]:
+    raw = (configured if configured is not None else os.getenv("GOOGLE_BILLING_ACCOUNT_EXPORT_TABLES", "")).strip()
+    mapping = {}
+    if not raw:
+        return mapping
+    for entry in raw.split(";"):
+        account, separator, table = entry.strip().partition("=")
+        account = account.removeprefix("billingAccounts/")
+        if not separator or not re.fullmatch(r"[A-Za-z0-9-]+", account):
+            raise ValueError("GOOGLE_BILLING_ACCOUNT_EXPORT_TABLES entries must be billing-account-id=project.dataset.table separated by semicolons.")
+        if account in mapping:
+            raise ValueError(f"Duplicate billing export mapping for account {account}.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", table):
+            raise ValueError(f"Invalid billing export table for account {account}.")
+        mapping[account] = table
+    return mapping
+
+
 def build_service_cost_query(export_table: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
     return "".join([
         "SELECT COALESCE(service.description, 'Unknown') AS service_name, currency, "
@@ -208,13 +227,26 @@ def build_service_cost_query(export_table: str) -> str:
         "GROUP BY service_name, currency ORDER BY total_cost DESC"])
 
 
+
+def build_billing_account_service_cost_query(export_table: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
+        raise ValueError("GOOGLE_BILLING_ACCOUNT_EXPORT_TABLES table must be project.dataset.table without SQL quoting.")
+    return "".join([
+        "SELECT COALESCE(service.description, 'Unknown') AS service_name, currency, ",
+        "SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS total_cost FROM ",
+        chr(96), export_table, chr(96), " WHERE billing_account_id = @billing_account_id AND usage_start_time >= ",
+        "TIMESTAMP(DATE_SUB(DATE_TRUNC(CURRENT_DATE(), MONTH), INTERVAL 1 MONTH)) ",
+        "AND usage_start_time < TIMESTAMP(DATE_TRUNC(CURRENT_DATE(), MONTH)) ",
+        "GROUP BY service_name, currency ORDER BY total_cost DESC"])
+
+
 def build_monthly_forecast_query(export_table: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
     return "".join(["SELECT currency, SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS actual_cost FROM ", chr(96), export_table, chr(96), " WHERE project.id = @project_id AND usage_start_time >= TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), MONTH) AND usage_start_time < TIMESTAMP_TRUNC(CURRENT_TIMESTAMP(), DAY) GROUP BY currency"])
 
 def build_commitment_coverage_query(export_table):
-    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
     return "".join(["SELECT currency, SUM(cost) AS total_cost, ",
         "SUM(IF(consumption_model.id IS NOT NULL AND consumption_model.description != 'Default', cost, 0)) AS covered_cost FROM ",
@@ -223,7 +255,7 @@ def build_commitment_coverage_query(export_table):
 
 
 def build_cud_utilization_query(export_table):
-    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
         raise ValueError("Invalid billing export table.")
     return "".join(["SELECT currency, subscription.instance_id AS subscription_instance_id, ",
         "COALESCE((SELECT label.value FROM UNNEST(labels) AS label WHERE label.key = 'goog-originating-service-id'), service.id) AS service_id, ",
@@ -235,7 +267,7 @@ def build_cud_utilization_query(export_table):
 
 
 def build_legacy_cud_utilization_query(export_table):
-    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
         raise ValueError("Invalid billing export table.")
     return "".join(["WITH fee AS (SELECT currency, invoice.month AS invoice_month, ",
         "SUM(usage.amount_in_pricing_units / 100) AS commitment_amount FROM ",
@@ -324,7 +356,7 @@ def find_commitment_coverage(rows, project_id, export_table):
 
 
 def build_cost_anomaly_query(export_table):
-    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", export_table):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+", export_table):
         raise ValueError("GOOGLE_BILLING_EXPORT_TABLE must be project.dataset.table without SQL quoting.")
     return "".join(["SELECT DATE(usage_start_time) AS usage_date, COALESCE(service.description, 'Unknown') AS service_name, currency, ",
         "SUM(cost + IFNULL((SELECT SUM(credit.amount) FROM UNNEST(credits) AS credit), 0)) AS total_cost FROM ",
@@ -394,6 +426,27 @@ def find_service_costs(rows: Iterable[Any], project_id: str, export_table: str,
             "evidence": {"cost": float(cost or 0), "currency": currency,
                          "period": period_label, "billing_export_table": export_table},
             "scope": {"project_id": project_id}})
+    return findings
+
+
+
+def find_billing_account_service_costs(rows: Iterable[Any], billing_account_id: str,
+                                       export_table: str) -> list[dict[str, Any]]:
+    findings = []
+    account_scope = f"billingAccounts/{billing_account_id}"
+    for row in rows:
+        service = row.get("service_name") if isinstance(row, dict) else row.service_name
+        currency = row.get("currency") if isinstance(row, dict) else row.currency
+        cost = row.get("total_cost") if isinstance(row, dict) else row.total_cost
+        service = service or "Unknown"
+        findings.append({"finding_key": f"gcp:billing-account-service-cost:{billing_account_id}:{service}:{currency or 'unknown'}",
+            "provider": "gcp", "resource_id": f"{account_scope}/services/{service}",
+            "resource_name": str(service), "resource_type": "BillingAccountServiceCost",
+            "reason": "Actual Google Cloud cost by service for the previous calendar month.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"cost": float(cost or 0), "currency": currency,
+                "period": "previous calendar month", "billing_export_table": export_table},
+            "scope": {"billing_account": account_scope}})
     return findings
 
 
@@ -1101,7 +1154,8 @@ def run_scan(project_id: str | None = None, *, disk_client: Any = None, address_
     return ScanFindings(findings, errors=errors)
 
 
-def run_scans(project_ids: str | None = None) -> list[dict[str, Any]]:
+def run_scans(project_ids: str | None = None, *, billing_client: Any = None,
+              bigquery_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only scans for comma-separated Google Cloud projects."""
     raw = project_ids or os.getenv("GOOGLE_CLOUD_PROJECTS") or os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT", "")
     ids = list(dict.fromkeys(value.strip() for value in raw.split(",") if value.strip()))
@@ -1109,14 +1163,49 @@ def run_scans(project_ids: str | None = None) -> list[dict[str, Any]]:
         raise ValueError("Set GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECTS, or pass --project/--projects.")
     findings = []
     errors = []
+    account_tables = resolve_billing_account_export_tables()
+    if account_tables and billing_client is None:
+        try:
+            from google.cloud import billing_v1
+            billing_client = billing_v1.CloudBillingClient()
+        except Exception as exc:
+            errors.append(f"Billing account export setup: {exc}")
     for project_id in ids:
         try:
-            result = run_scan(project_id)
+            result = run_scan(project_id, **({"billing_client": billing_client} if billing_client is not None else {}))
         except Exception as exc:
             errors.append(f"{project_id}: {exc}")
             continue
         findings.extend(result)
         errors.extend(f"{project_id}: {error}" for error in getattr(result, "errors", []))
+    if account_tables and billing_client is not None:
+        linked_accounts = {}
+        for project_id in ids:
+            try:
+                info = billing_client.get_project_billing_info(name=f"projects/{project_id}")
+                account_name = str(getattr(info, "billing_account_name", "") or "")
+                account_id = account_name.rsplit("/", 1)[-1]
+                if account_id in account_tables:
+                    linked_accounts[account_id] = account_tables[account_id]
+            except Exception as exc:
+                errors.append(f"{project_id}: billing account export lookup: {exc}")
+        if linked_accounts:
+            try:
+                from google.cloud import bigquery
+                bigquery_client = bigquery_client or bigquery.Client(project=ids[0])
+                for account_id, export_table in linked_accounts.items():
+                    try:
+                        table = bigquery_client.get_table(export_table)
+                        sql = build_billing_account_service_cost_query(export_table)
+                        config = bigquery.QueryJobConfig(query_parameters=[
+                            bigquery.ScalarQueryParameter("billing_account_id", "STRING", account_id)],
+                            maximum_bytes_billed=10_000_000_000)
+                        job = bigquery_client.query(sql, job_config=config, location=getattr(table, "location", None))
+                        findings.extend(find_billing_account_service_costs(job.result(), account_id, export_table))
+                    except Exception as exc:
+                        errors.append(f"billing account {account_id}: service cost query: {exc}")
+            except Exception as exc:
+                errors.append(f"Billing account service cost setup: {exc}")
     unique_findings = []
     seen_budgets = set()
     for finding in findings:
