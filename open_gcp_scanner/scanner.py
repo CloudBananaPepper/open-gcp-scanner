@@ -415,9 +415,11 @@ def find_budgets(budgets: Iterable[Any], project_id: str) -> list[dict[str, Any]
             if threshold is None:
                 continue
             basis = getattr(rule, "spend_basis", None)
-            if isinstance(basis, int):
-                basis = {0: "BASIS_UNSPECIFIED", 1: "CURRENT_SPEND", 2: "FORECASTED_SPEND"}.get(basis, str(basis))
-            elif basis is not None:
+            if basis is None:
+                basis = "CURRENT_SPEND"
+            elif isinstance(basis, int):
+                basis = {0: "CURRENT_SPEND", 1: "CURRENT_SPEND", 2: "FORECASTED_SPEND"}.get(basis, str(basis))
+            else:
                 basis = getattr(basis, "name", str(basis)).split(".")[-1]
             threshold_rules.append({"threshold_percent": round(float(threshold) * 100, 2), "spend_basis": basis})
         thresholds = sorted(rule["threshold_percent"] for rule in threshold_rules)

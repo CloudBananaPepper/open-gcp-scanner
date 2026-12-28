@@ -141,6 +141,7 @@ def test_find_budgets_preserves_scope_filters_and_thresholds():
     assert finding["evidence"]["budget_amount"] == 250.5
     assert finding["evidence"]["calendar_period"] == "MONTH"
     assert finding["evidence"]["alert_thresholds_percent"] == [50.0, 90.0]
+    assert finding["evidence"]["threshold_rules"][0]["spend_basis"] == "CURRENT_SPEND"
     assert finding["scope"] == {"billing_account": "billingAccounts/ABC"}
     assert find_budgets([budget], "other-project") == []
 
