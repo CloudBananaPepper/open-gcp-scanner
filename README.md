@@ -81,3 +81,10 @@ Secret Manager access-age checks are opt-in with GCP_SECRET_ACCESS_LOGS_CONFIRME
 
 
 Cloud SQL inactivity checks query daily mean connection counts over DATABASE_INACTIVITY_DAYS (default 30). PostgreSQL uses num_backends; MySQL and SQL Server use database/network/connections. At least one datapoint per day is required and missing series remain unknown. Grant Cloud SQL instance list, monitoring time-series list, and the Cloud SQL Admin API.
+
+## Automated releases
+
+The monthly release workflow runs package smoke checks and creates a patch release when the repository has changes since its previous release. It can also be started manually from GitHub Actions. Each release sends a summary through the CloudBananaPepper contact API. Configure these repository Actions secrets for email delivery:
+
+- `CONTACT_ALERT_API_URL`: the contact API's `/internal/alert` endpoint.
+- `CONTACT_ALERT_SECRET`: the matching internal alert secret.
